@@ -29,14 +29,15 @@
 -- two cases:
 --
 --   1. The sample is on a NAMED gene panel (MSK-IMPACT, METABRIC_173,
---      ARCHER-SOLID, ...) and the panel's `gene_panel_list` entries do
---      or don't include G.
+--      ARCHER-SOLID, ...) and the panel's genes in
+--      `gene_panel_to_gene_derived` do or don't include G.
 --   2. The sample is sequenced via WES (`gene_panel_id = 'WES'`), in
---      which case ALL genes are considered profiled. WES is NOT in the
---      `gene_panel` table at all, so any JOIN through `gene_panel` /
---      `gene_panel_list` silently drops every WES row — this is the bug
---      that produced 172% TP53 frequencies in cross-cancer-type queries
---      before the views below existed.
+--      which case ALL genes are considered profiled.
+--      `gene_panel_to_gene_derived` lists every gene under the WES panel
+--      too, so the named-panel views exclude `gene_panel_id = 'WES'`
+--      and the WES views carry those samples; counting WES in both
+--      would double-count. Dropping the WES rows instead produced 172%
+--      TP53 frequencies in cross-cancer-type queries.
 --
 -- These two views together let queries answer "samples profiled for
 -- mutations in gene G" with one UNION ALL instead of re-deriving the
@@ -61,13 +62,12 @@ CREATE VIEW mutation_panel_gene_coverage SQL SECURITY INVOKER AS
 SELECT
     stgp.sample_unique_id,
     stgp.cancer_study_identifier,
-    g.hugo_gene_symbol,
+    gpg.gene AS hugo_gene_symbol,
     stgp.gene_panel_id
 FROM sample_to_gene_panel_derived stgp
-JOIN gene_panel gp ON stgp.gene_panel_id = gp.stable_id
-JOIN gene_panel_list gpl ON gp.internal_id = gpl.internal_id
-JOIN gene g ON gpl.gene_id = g.entrez_gene_id
-WHERE stgp.alteration_type = 'MUTATION_EXTENDED';
+JOIN gene_panel_to_gene_derived gpg ON stgp.gene_panel_id = gpg.gene_panel_id
+WHERE stgp.gene_panel_id != 'WES'
+  AND stgp.alteration_type = 'MUTATION_EXTENDED';
 
 DROP VIEW IF EXISTS mutation_wes_coverage;
 
@@ -160,7 +160,8 @@ profiled AS (
 SELECT a.cancer_type,
        a.altered_samples,
        p.profiled_samples,
-       ROUND(a.altered_samples * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct
+       ROUND(a.altered_samples * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct,
+       {gene:String} AS hugo_gene_symbol
 FROM altered a
 JOIN profiled p USING (cancer_type)
 WHERE p.profiled_samples >= 50;
@@ -234,7 +235,8 @@ profiled AS (
 SELECT a.cancer_type,
        a.altered_samples,
        p.profiled_samples,
-       ROUND(a.altered_samples * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct
+       ROUND(a.altered_samples * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct,
+       {gene:String} AS hugo_gene_symbol
 FROM altered a
 JOIN profiled p USING (cancer_type)
 WHERE p.profiled_samples >= 50;
@@ -309,7 +311,8 @@ profiled AS (
 SELECT a.cancer_type,
        a.altered_samples,
        p.profiled_samples,
-       ROUND(a.altered_samples * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct
+       ROUND(a.altered_samples * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct,
+       {gene:String} AS hugo_gene_symbol
 FROM altered a
 JOIN profiled p USING (cancer_type)
 WHERE p.profiled_samples >= 50;
@@ -394,10 +397,9 @@ profiled_samples_for_gene AS (
     -- as the mutation view, but with the matching alteration_type filter.
     SELECT stgp.sample_unique_id, stgp.cancer_study_identifier
     FROM sample_to_gene_panel_derived stgp
-    JOIN gene_panel gp ON stgp.gene_panel_id = gp.stable_id
-    JOIN gene_panel_list gpl ON gp.internal_id = gpl.internal_id
-    JOIN gene g ON gpl.gene_id = g.entrez_gene_id
-    WHERE g.hugo_gene_symbol = {gene:String}
+    JOIN gene_panel_to_gene_derived gpg ON stgp.gene_panel_id = gpg.gene_panel_id
+    WHERE gpg.gene = {gene:String}
+      AND stgp.gene_panel_id != 'WES'
       AND stgp.alteration_type = multiIf(
           {alteration:String} = 'mutation',           'MUTATION_EXTENDED',
           {alteration:String} = 'amplification',      'COPY_NUMBER_ALTERATION',
@@ -426,7 +428,8 @@ profiled AS (
 SELECT a.cancer_type,
        a.altered_samples,
        p.profiled_samples,
-       ROUND(a.altered_samples * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct
+       ROUND(a.altered_samples * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct,
+       {gene:String} AS hugo_gene_symbol
 FROM altered a
 JOIN profiled p USING (cancer_type)
 WHERE p.profiled_samples >= 50;
@@ -641,7 +644,8 @@ SELECT a.mutation_variant,
        a.altered_samples,
        (SELECT n FROM profiled_count) AS profiled_samples,
        ROUND(a.altered_samples * 100.0 / NULLIF((SELECT n FROM profiled_count), 0), 1) AS frequency_pct,
-       a.total_mutation_events
+       a.total_mutation_events,
+       {gene:String} AS hugo_gene_symbol
 FROM altered_per_variant a
 ORDER BY altered_samples DESC, mutation_variant ASC;
 
@@ -781,14 +785,13 @@ CREATE VIEW cna_panel_gene_coverage SQL SECURITY INVOKER AS
 SELECT
     stgp.sample_unique_id,
     stgp.cancer_study_identifier,
-    g.hugo_gene_symbol,
+    gpg.gene AS hugo_gene_symbol,
     stgp.gene_panel_id
 FROM sample_to_gene_panel_derived stgp
 JOIN genetic_profile gprof ON stgp.genetic_profile_id = gprof.stable_id
-JOIN gene_panel gp ON stgp.gene_panel_id = gp.stable_id
-JOIN gene_panel_list gpl ON gp.internal_id = gpl.internal_id
-JOIN gene g ON gpl.gene_id = g.entrez_gene_id
-WHERE stgp.alteration_type = 'COPY_NUMBER_ALTERATION'
+JOIN gene_panel_to_gene_derived gpg ON stgp.gene_panel_id = gpg.gene_panel_id
+WHERE stgp.gene_panel_id != 'WES'
+  AND stgp.alteration_type = 'COPY_NUMBER_ALTERATION'
   AND gprof.datatype = 'DISCRETE';
 
 DROP VIEW IF EXISTS cna_wes_coverage;
@@ -972,13 +975,12 @@ CREATE VIEW sv_panel_gene_coverage SQL SECURITY INVOKER AS
 SELECT
     stgp.sample_unique_id,
     stgp.cancer_study_identifier,
-    g.hugo_gene_symbol,
+    gpg.gene AS hugo_gene_symbol,
     stgp.gene_panel_id
 FROM sample_to_gene_panel_derived stgp
-JOIN gene_panel gp ON stgp.gene_panel_id = gp.stable_id
-JOIN gene_panel_list gpl ON gp.internal_id = gpl.internal_id
-JOIN gene g ON gpl.gene_id = g.entrez_gene_id
-WHERE stgp.alteration_type = 'STRUCTURAL_VARIANT';
+JOIN gene_panel_to_gene_derived gpg ON stgp.gene_panel_id = gpg.gene_panel_id
+WHERE stgp.gene_panel_id != 'WES'
+  AND stgp.alteration_type = 'STRUCTURAL_VARIANT';
 
 DROP VIEW IF EXISTS sv_wes_coverage;
 

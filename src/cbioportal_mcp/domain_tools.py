@@ -178,6 +178,9 @@ def _finish(result: dict, meta: dict, columns) -> dict:
             for k, v in (table.items() if key == "rows" else [(key, value)])
         }
     result["source"] = meta["source"]
+    scope_note = server._public_only_note()
+    if scope_note:
+        result["study_scope_note"] = scope_note
     return result
 
 
@@ -213,11 +216,10 @@ def build_alteration_frequency_live_sql(genes, studies) -> str:
             SELECT stgp.sample_unique_id AS sample_unique_id,
                    stgp.alteration_type AS alteration_type
             FROM sample_to_gene_panel_derived stgp
-            JOIN gene_panel gp ON stgp.gene_panel_id = gp.stable_id
-            JOIN gene_panel_list gpl ON gp.internal_id = gpl.internal_id
-            JOIN gene ge ON gpl.gene_id = ge.entrez_gene_id
+            JOIN gene_panel_to_gene_derived ge ON stgp.gene_panel_id = ge.gene_panel_id
             WHERE stgp.cancer_study_identifier IN {s}
-              AND ge.hugo_gene_symbol IN {g}
+              AND stgp.gene_panel_id != 'WES'
+              AND ge.gene IN {g}
               AND {_study_profile_filter(_PROFILE_TYPES["any"], "stgp.")}
             UNION ALL
             SELECT sample_unique_id, alteration_type
@@ -293,17 +295,16 @@ def build_top_altered_genes_live_sql(studies, alteration_type, top_n) -> str:
               AND {_study_profile_filter(types)}
         ),
         panel_profiled AS (
-            SELECT ge.hugo_gene_symbol AS hugo_gene_symbol,
+            SELECT ge.gene AS hugo_gene_symbol,
                    COUNT(DISTINCT stgp.sample_unique_id) AS n
             FROM sample_to_gene_panel_derived stgp
-            JOIN gene_panel gp ON stgp.gene_panel_id = gp.stable_id
-            JOIN gene_panel_list gpl ON gp.internal_id = gpl.internal_id
-            JOIN gene ge ON gpl.gene_id = ge.entrez_gene_id
+            JOIN gene_panel_to_gene_derived ge ON stgp.gene_panel_id = ge.gene_panel_id
             WHERE stgp.cancer_study_identifier IN {s}
+              AND stgp.gene_panel_id != 'WES'
               AND {_study_profile_filter(types, "stgp.")}
               AND stgp.sample_unique_id NOT IN (SELECT sample_unique_id FROM wes_samples)
-              AND ge.hugo_gene_symbol IN (SELECT hugo_gene_symbol FROM altered)
-            GROUP BY ge.hugo_gene_symbol
+              AND ge.gene IN (SELECT hugo_gene_symbol FROM altered)
+            GROUP BY ge.gene
         )
         SELECT a.hugo_gene_symbol AS hugo_gene_symbol,
                a.altered_samples AS altered_samples,
@@ -363,12 +364,11 @@ def build_frequency_by_cancer_type_live_sql(genes, alteration_type, preference, 
         profiled_samples_for_gene AS (
             SELECT stgp.sample_unique_id AS sample_unique_id,
                    stgp.cancer_study_identifier AS cancer_study_identifier,
-                   ge.hugo_gene_symbol AS hugo_gene_symbol
+                   ge.gene AS hugo_gene_symbol
             FROM sample_to_gene_panel_derived stgp
-            JOIN gene_panel gp ON stgp.gene_panel_id = gp.stable_id
-            JOIN gene_panel_list gpl ON gp.internal_id = gpl.internal_id
-            JOIN gene ge ON gpl.gene_id = ge.entrez_gene_id
-            WHERE ge.hugo_gene_symbol IN {g}
+            JOIN gene_panel_to_gene_derived ge ON stgp.gene_panel_id = ge.gene_panel_id
+            WHERE ge.gene IN {g}
+              AND stgp.gene_panel_id != 'WES'
               AND stgp.alteration_type IN {types}
             UNION ALL
             SELECT w.sample_unique_id, w.cancer_study_identifier, x.hugo_gene_symbol
@@ -393,6 +393,18 @@ def build_frequency_by_cancer_type_live_sql(genes, alteration_type, preference, 
         WHERE p.profiled_samples >= {MIN_PROFILED_SAMPLES}
         {order_limit}
     """
+
+
+# Profile types whose samples are gene-based, so 'WES' (no gene panel, every gene
+# profiled) means whole-exome / genome-wide coverage. Other types (generic assay,
+# expression, ...) have no gene panel at all and would all read as 'WES'.
+_GENE_BASED_PROFILE_TYPES = (
+    "MUTATION_EXTENDED",
+    "COPY_NUMBER_ALTERATION",
+    "COPY_NUMBER_ALTERATION_DISCRETE",
+    "STRUCTURAL_VARIANT",
+    "ANY_MUT_CNA_SV",
+)
 
 
 def build_profiled_counts_live_sql(studies) -> str:
@@ -434,7 +446,9 @@ def build_profiled_counts_live_sql(studies) -> str:
             SELECT p.cancer_study_identifier, p.profile_type,
                    COUNT(DISTINCT p.sample_unique_id),
                    COUNT(DISTINCT nullIf(sp.patient_unique_id, '')),
-                   COUNT(DISTINCT if(p.gene_panel_id = 'WES', p.sample_unique_id, NULL))
+                   if(p.profile_type IN {_sql_list(_GENE_BASED_PROFILE_TYPES)},
+                      COUNT(DISTINCT if(p.gene_panel_id = 'WES', p.sample_unique_id, NULL)),
+                      toUInt64(0))
             FROM profiled p
             LEFT JOIN sample_patient sp ON p.sample_unique_id = sp.sample_unique_id
             GROUP BY p.cancer_study_identifier, p.profile_type
@@ -638,7 +652,7 @@ def get_gene_frequency_by_cancer_type(
     COPY_NUMBER_ALTERATION_DISCRETE; and each stored type (MUTATION_EXTENDED,
     COPY_NUMBER_ALTERATION incl. log2, STRUCTURAL_VARIANT, MRNA_EXPRESSION, ...).
     wes_samples = samples whose profile covers all genes (whole exome, or a
-    non-panel genome-wide CNA / SV profile). Counts come from sample profiles
+    non-panel genome-wide CNA / SV profile); 0 for non-gene types. Counts come from sample profiles
     and can differ from the portal's case-list counts (cancer_study.*_sample_count).
     """
 )
