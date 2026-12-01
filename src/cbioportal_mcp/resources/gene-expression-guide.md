@@ -35,7 +35,20 @@ Common values across the public portal:
 | Copy number (continuous) | `cna`, `linear_CNA`, `log2CNA`, `cna_consensus`, `cna_rae`, `gistic` |
 | Methylation | `methylation_hm27`, `methylation_hm450`, `methylation_epic`, `methylation_promoters_rrbs` |
 | miRNA | `mirna`, `mirna_median_Zscores` |
-| Protein | `protein_quantification`, `protein_level`, `RPPA` |
+| Protein | `rppa`, `rppa_Zscores` (antibody array, ~200 targets, most TCGA samples), `protein_quantification`, `protein_quantification_zscores` (mass spectrometry, thousands of proteins, usually a CPTAC subset of samples), `protein_level` |
+
+**Protein: check every protein profile.** A study can have both RPPA and mass-spectrometry profiles, covering different genes and different numbers of samples. For example, `coadread_tcga_pan_can_atlas_2018` has `rppa_Zscores` for 464 samples (209 genes, including MYC, PIK3CA, AKT1, BCL2, BRAF and CCND1) and `protein_quantification_zscores` for 84 samples (5,518 genes). Before choosing one, count samples per protein profile for the requested genes:
+
+```sql
+SELECT profile_type, hugo_gene_symbol, uniqExact(sample_unique_id) AS samples
+FROM genetic_alteration_derived
+WHERE cancer_study_identifier = 'coadread_tcga_pan_can_atlas_2018'
+  AND (profile_type ILIKE '%rppa%' OR profile_type ILIKE 'protein%')
+  AND hugo_gene_symbol IN ('MYC', 'ERBB2')
+GROUP BY profile_type, hugo_gene_symbol;
+```
+
+Use the profile with the most samples for each gene and name it in the answer. Only say a gene has no protein data after this check returns no rows for it.
 
 **Z-score vs raw choice.** When the user asks "is X correlated with Y", either works for Spearman (rank-based) — Pearson would care. Default to the non-Z-score variant if both exist, and call out which one in the response.
 
