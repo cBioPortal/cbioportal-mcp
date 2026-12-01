@@ -803,7 +803,7 @@ def clickhouse_run_select_query(
 ) -> dict[str, Any]:
     try:
         if study_request.enabled():
-            study_request.email()
+            study_request.study_user()
             study_request.guard_sql(query)
         safe_max_rows = max(1, min(int(max_rows), MAX_SELECT_MAX_ROWS))
         # run_select_query returns at most safe_max_rows + 1 rows (capped in
@@ -1300,7 +1300,7 @@ def _study_guide_text(study_id: str) -> str:
         return f"Error: {str(e)}"
 
     if study_request.enabled():
-        study_request.email()
+        study_request.study_user()
         visible = run_select_query(
             f"SELECT 1 FROM cancer_study WHERE lower(cancer_study_identifier) = "
             f"lower('{study_id}') LIMIT 1",
@@ -1679,7 +1679,7 @@ def _refresh_studies_cache_forever() -> None:
 def _filter_studies(search: str | None, limit: int, verbose: bool) -> list[dict]:
     """Filter, limit, and shape the cached full study list for list_studies()."""
     if study_request.enabled():
-        study_request.email()
+        study_request.study_user()
         fields = "cancer_study_identifier, name, type_of_cancer_id, sample_count"
         if verbose:
             fields += ", description"
@@ -1785,7 +1785,7 @@ def list_study_guides() -> list[str]:
     """
     guides = _list_available_study_guides()
     if study_request.enabled():
-        study_request.email()
+        study_request.study_user()
         identifiers = ", ".join(f"'{_validate_study_id(g)}'" for g in guides)
         if not identifiers:
             return []

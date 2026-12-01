@@ -6,7 +6,7 @@ The server can run three ways. Pick one with four environment variables.
 |---|---|---|
 | **Off** | Public portals (the default for every current deployment) | No login checks beyond the existing Google/bridge setup, no study filtering. |
 | **Public-database check** | Public portals that want a safety net | At startup, refuses to serve study data if the database contains anything that looks private. |
-| **Study filtering** | Private portals with studies not every user may see | Each user sees public studies plus the studies granted to their email. Needs login and ClickHouse row policies. |
+| **Study filtering** | Private portals with studies not every user may see | Each user sees public studies plus the studies granted to their portal username. Needs a portal token and ClickHouse row policies. |
 
 ## The switches
 
@@ -36,16 +36,19 @@ The startup log prints each value (and the number of test users, never their ema
 
 ## Login
 
-Two login routes can run side by side on one endpoint.
+Three login routes can run side by side on one endpoint. With study filtering on, only the portal token reaches private studies; Google and bridge callers see public studies only.
 
 - **Google OAuth** (e.g. the claude.ai connector): set `CBIOPORTAL_MCP_GOOGLE_CLIENT_ID`, `CBIOPORTAL_MCP_GOOGLE_CLIENT_SECRET` and `CBIOPORTAL_MCP_GOOGLE_BASE_URL` (all three, or the server refuses to start). Register `<base-url>/auth/callback` with the `openid email profile` scopes. Google must report the email as verified. Use `REDIS_URL` for OAuth client storage; without it, registrations live on local disk and are lost when the pod is replaced.
 - **LibreChat bridge**: set the same `CBIOPORTAL_MCP_BRIDGE_SECRET` in both services. LibreChat sends `x-user-email`, `x-user-id`, `x-user-email-verified` (must be `true`, from real account verification) and `x-cbioportal-mcp-bridge-secret` on every request. Have the ingress strip these headers from client requests, and use TLS between the services.
+- **Portal token** (cBioPortal with `dat.method=uuid`): the user downloads a data access token from the portal, and the client sends it in `x-auth-token` (in LibreChat, a per-user `customUserVars` field mapped to that header). Set `CBIOPORTAL_MCP_PORTAL_URL` to the portal, including its context path (e.g. `https://<host>/cbioportal`). The server calls `GET <portal>/api/data-access-tokens` with the token and uses the `username` the portal returns; a revoked or expired token is refused. The username is cached per token for `CBIOPORTAL_MCP_PORTAL_CACHE_SECONDS` (default 60), so a revocation takes effect within that time. The token never reaches tool handlers, telemetry or logs.
+
+Why only the portal token reaches private studies: Google and the bridge identify the caller by a verified email, which can outlive the person's access (a personal Google account registered on a work address stays verified after the mailbox is closed) and need not be the portal username the grants are keyed by.
 
 How the enforcement switch changes things:
 
 - **`enforce`**: every request, including listing tools, needs a verified login through one of the routes. At least one route must be configured.
 - **`off`**: as before. With Google configured, a request needs a valid bearer token or bridge secret; without Google, anonymous requests are allowed. Emails in `CBIOPORTAL_MCP_AUTH_TEST_USERS` get the `enforce` checks.
-- In both modes, invalid credentials are rejected, and a failed credential never falls back to the other route.
+- In both modes, invalid credentials are rejected, a failed credential never falls back to another route, and credentials naming different users are refused.
 
 The old `AUTH_REQUIRED` / `ALLOW_UNAUTHENTICATED` settings no longer do anything.
 
@@ -70,7 +73,7 @@ Entries are compared case-insensitively, but whitespace counts (as in cBioPortal
 
 ## Study filtering
 
-Each user sees the public studies plus those granted to their email. ClickHouse enforces this with row policies, so it also holds for raw SQL. The server sends the user's verified email with every query. Setup, grants and rollback: [study-filtering-setup.md](study-filtering-setup.md). How it works and why: [study-filtering-design.md](study-filtering-design.md).
+Each user sees the public studies plus those granted to their portal username in cBioPortal's `authorities` table, the same grants the portal applies. ClickHouse enforces this with row policies, so it also holds for raw SQL. The server sends the username the portal confirmed with every query. Setup, grants and rollback: [study-filtering-setup.md](study-filtering-setup.md). How it works and why: [study-filtering-design.md](study-filtering-design.md).
 
 Study data is served only when all of these hold:
 
