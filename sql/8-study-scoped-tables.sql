@@ -105,3 +105,39 @@ FROM cancer_study_tags AS t
 JOIN cancer_study AS cs ON t.cancer_study_id = cs.cancer_study_id;
 EXCHANGE TABLES cancer_study_tags AND cancer_study_tags_with_study;
 DROP TABLE cancer_study_tags_with_study;
+
+-- ============================================================================
+-- cancer_study_identifier on the generic assay tables and mutation_derived
+-- ============================================================================
+-- generic_assay_data_derived (billions of rows) gets an ALIAS column, which
+-- costs no storage or rewrite: a profile's stable id is
+-- <cancer_study_identifier>_<profile_type>, so stripping the suffix gives the
+-- exact study. A prefix match on profile_stable_id is not exact, because some
+-- study ids extend others (acc_tcga, acc_tcga_pan_can_atlas_2018).
+-- generic_assay_profile_entity_derived has no profile_type and is rebuilt from
+-- genetic_profile like the tables above. mutation_derived calls its column
+-- studyId; the alias gives it the name every other table uses.
+-- ============================================================================
+
+ALTER TABLE generic_assay_data_derived DROP COLUMN IF EXISTS cancer_study_identifier;
+ALTER TABLE generic_assay_data_derived
+    ADD COLUMN cancer_study_identifier String
+    ALIAS substring(profile_stable_id, 1, length(profile_stable_id) - length(profile_type) - 1)
+    COMMENT 'Study identifier (cancer_study.cancer_study_identifier): profile_stable_id without the _<profile_type> suffix.';
+
+ALTER TABLE generic_assay_profile_entity_derived DROP COLUMN IF EXISTS cancer_study_identifier;
+DROP TABLE IF EXISTS generic_assay_profile_entity_derived_with_study;
+CREATE TABLE generic_assay_profile_entity_derived_with_study AS generic_assay_profile_entity_derived;
+ALTER TABLE generic_assay_profile_entity_derived_with_study
+    ADD COLUMN cancer_study_identifier LowCardinality(String) COMMENT 'Study identifier (cancer_study.cancer_study_identifier) of the profile.';
+INSERT INTO generic_assay_profile_entity_derived_with_study
+SELECT t.*, gp.cancer_study_identifier
+FROM generic_assay_profile_entity_derived AS t
+JOIN genetic_profile AS gp ON t.profile_stable_id = gp.stable_id;
+EXCHANGE TABLES generic_assay_profile_entity_derived AND generic_assay_profile_entity_derived_with_study;
+DROP TABLE generic_assay_profile_entity_derived_with_study;
+
+ALTER TABLE mutation_derived DROP COLUMN IF EXISTS cancer_study_identifier;
+ALTER TABLE mutation_derived
+    ADD COLUMN cancer_study_identifier String ALIAS studyId
+    COMMENT 'Study identifier (cancer_study.cancer_study_identifier); same value as studyId.';
