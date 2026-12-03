@@ -115,8 +115,8 @@ DROP TABLE cancer_study_tags_with_study;
 -- exact study. A prefix match on profile_stable_id is not exact, because some
 -- study ids extend others (acc_tcga, acc_tcga_pan_can_atlas_2018).
 -- generic_assay_profile_entity_derived has no profile_type and is rebuilt from
--- genetic_profile like the tables above. mutation_derived calls its column
--- studyId; the alias gives it the name every other table uses.
+-- genetic_profile like the tables above. mutation_derived's studyId is
+-- renamed (it is not in the sort key, so this only renames files).
 -- ============================================================================
 
 ALTER TABLE generic_assay_data_derived DROP COLUMN IF EXISTS cancer_study_identifier;
@@ -137,7 +137,6 @@ JOIN genetic_profile AS gp ON t.profile_stable_id = gp.stable_id;
 EXCHANGE TABLES generic_assay_profile_entity_derived AND generic_assay_profile_entity_derived_with_study;
 DROP TABLE generic_assay_profile_entity_derived_with_study;
 
-ALTER TABLE mutation_derived DROP COLUMN IF EXISTS cancer_study_identifier;
+ALTER TABLE mutation_derived RENAME COLUMN IF EXISTS studyId TO cancer_study_identifier;
 ALTER TABLE mutation_derived
-    ADD COLUMN cancer_study_identifier String ALIAS studyId
-    COMMENT 'Study identifier (cancer_study.cancer_study_identifier); same value as studyId.';
+    COMMENT COLUMN cancer_study_identifier 'Study identifier (cancer_study.cancer_study_identifier).';

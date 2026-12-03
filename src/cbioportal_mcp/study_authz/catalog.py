@@ -95,7 +95,7 @@ STUDY_SCOPED_TABLE_PATHS: dict[str, StudyPath] = {
     "sample_to_gene_panel_derived": StudyIdentifier("cancer_study_identifier"),
     "sample_list_members": StudyIdentifier("cancer_study_identifier"),
     "treatment_event_agents": StudyIdentifier("cancer_study_identifier"),
-    "mutation_derived": StudyIdentifier("studyId"),
+    "mutation_derived": StudyIdentifier("cancer_study_identifier"),
     "resource_definition": StudyIdentifier("cancer_study_identifier"),
     "resource": StudyIdentifier("cancer_study_identifier"),
     "genetic_profile": StudyIdentifier("cancer_study_identifier"),
@@ -180,6 +180,7 @@ STUDY_LINK_COLUMNS = frozenset(
         "sample_unique_id",
         "patient_unique_id",
         "genetic_profile_stable_id",
+        "studyid",  # mutation_derived in copies that sql/8 has not prepared
     }
 ) | frozenset(
     path.column.lower()

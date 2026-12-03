@@ -543,11 +543,11 @@ USING genetic_profile_id IN (
     )
 TO __POLICY_TARGET__;
 
--- mutation_derived: studyId
+-- mutation_derived: cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_mutation_derived
 ON __CLICKHOUSE_DATABASE__.mutation_derived
 AS PERMISSIVE FOR SELECT
-USING studyId IN (
+USING cancer_study_identifier IN (
         SELECT cancer_study_identifier
         FROM __CLICKHOUSE_DATABASE__.user_study
         WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
