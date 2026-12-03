@@ -44,59 +44,100 @@ Rewrite the query using one of the canonical patterns below (either single-study
 
 ## Promoter and Non-Coding Mutation Questions
 
-When the user mentions "promoter", "non-coding", `C228T`, `C250T`, `-124C>T`, `-146C>T`, or "TERT promoter", do not treat the question as "all mutations in the gene."
+When the user says "promoter", "non-coding", `C228T` / `C250T` (`-124C>T` / `-146C>T`) or "TERT promoter", count promoter calls only. Never report every mutation in the gene, and never substitute CNAs or SVs.
 
-TERT promoter mutations are a common special case:
+**How promoter calls are stored.** There is no separate promoter profile. A promoter call is an ordinary `genomic_event_derived` row with `variant_type = 'mutation'`, `mutation_variant = 'Promoter'` and `mutation_type = '5''Flank'`. Nearly all of them are TERT. `mutation_variant` doesn't say which hotspot. For C228T or C250T alone, filter `mutation_derived` by position: GRCh37 chr5:1295228 (C228T) and chr5:1295250 (C250T), GRCh38 chr5:1295113 and chr5:1295135.
 
-- `C228T` corresponds to `-124C>T` in the TERT promoter.
-- `C250T` corresponds to `-146C>T` in the TERT promoter.
-- These are upstream promoter alterations, not protein-coding amino-acid substitutions.
-- They may live in promoter-specific mutation profiles or be flagged differently from coding variants depending on the study.
+`mutation_type = 'NA'` marks CNA and SV rows. It never means "non-coding mutation".
 
-### Required Workflow
-
-1. Inspect available molecular profiles / columns for the study before querying.
-2. Look for promoter-specific profiles or fields before falling back to `genomic_event_derived`.
-3. If using `genomic_event_derived`, filter to promoter/non-coding records explicitly. Do not report all `TERT` mutation records as promoter mutations.
-4. If the needed promoter fields/profiles are absent in the deployment, say so and do not substitute coding mutations.
-
-Schema exploration pattern:
+**Only some studies sequence the promoter.** Whole-exome studies report no promoter calls, so `pan_cancer_tcga` returns nothing for these questions even though it is the default cohort for other gene questions. On the public portal, `large_genomic_cohort` reports promoter calls, and so do some of the panel studies in `all_studies_non_redundant`. Check the cohort first:
 
 ```sql
-SELECT DISTINCT
-    cancer_study_identifier,
-    genetic_profile_id,
-    genetic_alteration_type,
-    datatype,
-    name
-FROM genetic_profile
-WHERE cancer_study_identifier = 'your_study_id'
-  AND (
-      lower(genetic_profile_id) LIKE '%promoter%'
-      OR lower(name) LIKE '%promoter%'
-  )
-ORDER BY genetic_profile_id;
-```
-
-If promoter data is present, inspect exact mutation fields before counting:
-
-```sql
-SELECT *
+SELECT cancer_study_identifier, count() AS promoter_calls
 FROM genomic_event_derived
-WHERE cancer_study_identifier = 'your_study_id'
-  AND hugo_gene_symbol = 'TERT'
-LIMIT 20;
+WHERE hugo_gene_symbol = 'TERT'
+  AND mutation_variant = 'Promoter'
+  AND cancer_study_identifier IN (
+      SELECT cancer_study_identifier FROM cancer_study_query_preferences
+      WHERE preference_name = 'large_genomic_cohort')
+GROUP BY cancer_study_identifier;
 ```
 
-Then use only columns that actually encode promoter/non-coding status, genomic position, or the canonical promoter alleles. If no such columns exist, answer that this deployment does not expose enough promoter-specific fields for the requested count.
+- No rows: this cohort can't answer the question. Say so and try another preference. Don't fall back to coding mutations.
+- Some rows: count only those studies, in the denominator too. A study with no promoter calls didn't sequence the promoter, so its samples weren't profiled for it.
 
-### Answer Pattern
+### Recipe: promoter mutation frequency by cancer type
 
-> I treated this as a promoter-mutation question, not an all-TERT-mutation question. I only counted records from promoter-specific data/fields. Coding TERT mutations are excluded.
+```sql
+WITH promoter_studies AS (
+    SELECT DISTINCT cancer_study_identifier
+    FROM genomic_event_derived
+    WHERE hugo_gene_symbol = 'TERT'
+      AND mutation_variant = 'Promoter'
+      AND cancer_study_identifier IN (
+          SELECT cancer_study_identifier FROM cancer_study_query_preferences
+          WHERE preference_name = 'large_genomic_cohort')
+),
+sample_cancer_type AS (
+    SELECT sample_unique_id, attribute_value AS cancer_type
+    FROM clinical_data_derived
+    WHERE attribute_name = 'CANCER_TYPE'
+      AND cancer_study_identifier IN (SELECT cancer_study_identifier FROM promoter_studies)
+),
+altered AS (
+    SELECT sct.cancer_type, COUNT(DISTINCT ged.sample_unique_id) AS altered_samples
+    FROM genomic_event_derived ged
+    JOIN sample_cancer_type sct USING (sample_unique_id)
+    WHERE ged.hugo_gene_symbol = 'TERT'
+      AND ged.variant_type = 'mutation'
+      AND ged.mutation_variant = 'Promoter'
+      AND ged.mutation_status != 'UNCALLED'
+    GROUP BY sct.cancer_type
+),
+profiled AS (
+    SELECT sct.cancer_type, COUNT(DISTINCT p.sample_unique_id) AS profiled_samples
+    FROM (
+        SELECT sample_unique_id FROM mutation_panel_gene_coverage WHERE hugo_gene_symbol = 'TERT'
+        UNION ALL
+        SELECT sample_unique_id FROM mutation_wes_coverage
+    ) p
+    JOIN sample_cancer_type sct USING (sample_unique_id)
+    GROUP BY sct.cancer_type
+)
+SELECT a.cancer_type, a.altered_samples, p.profiled_samples,
+       ROUND(a.altered_samples * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct
+FROM altered a
+JOIN profiled p USING (cancer_type)
+WHERE p.profiled_samples >= 50
+ORDER BY frequency_pct DESC;
+```
 
-If promoter data cannot be identified:
+Swap the preference name to change cohorts. The other rules on this page (one MSK preference at a time, no hand-picked study lists) still apply.
 
-> I found TERT mutation records, but I do not see promoter-specific fields or profiles needed to distinguish C228T/C250T promoter mutations in this deployment. I should not report all TERT mutations as promoter mutations.
+### Variant: one hotspot (C228T or C250T)
+
+Keep the recipe and replace its `altered` CTE. `genomic_event_derived` only says `Promoter`, so read positions from `mutation_derived`, whose `sampleId` has no study prefix:
+
+```sql
+altered AS (
+    SELECT sct.cancer_type, COUNT(DISTINCT sct.sample_unique_id) AS altered_samples
+    FROM mutation_derived m
+    JOIN sample_cancer_type sct ON sct.sample_unique_id = concat(m.studyId, '_', m.sampleId)
+    WHERE m.`GENE.hugoGeneSymbol` = 'TERT'
+      AND m.proteinChange = 'Promoter'
+      AND m.mutationStatus != 'UNCALLED'
+      AND m.referenceAllele = 'G' AND m.tumorSeqAllele = 'A'
+      AND ((m.ncbiBuild = 'GRCh37' AND m.startPosition = 1295228)
+        OR (m.ncbiBuild = 'GRCh38' AND m.startPosition = 1295113))
+    GROUP BY sct.cancer_type
+),
+```
+
+For C250T use 1295250 (GRCh37) and 1295135 (GRCh38). This counts the single-base change only. Say so, since multi-base calls at the same site are left out.
+
+### Answer pattern
+
+> I counted TERT promoter calls only (C228T, C250T and other promoter variants). Coding TERT mutations, CNAs and SVs are excluded. Only studies that sequence the promoter are counted: N of M studies in this cohort.
 
 ## Cross-Cancer-Type Mutation Frequency
 
