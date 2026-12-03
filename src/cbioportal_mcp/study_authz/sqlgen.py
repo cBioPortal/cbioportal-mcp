@@ -26,7 +26,6 @@ from cbioportal_mcp.study_authz.catalog import (
     STUDY_SCOPED_TABLE_PATHS,
     STUDY_SCOPED_VIEWS,
     UNRESTRICTED_OTHERS_POLICY,
-    USER_STUDY_MANUAL_TABLE,
     USER_STUDY_TABLE,
     AllOf,
     StudyId,
@@ -247,6 +246,8 @@ class Params:
     database: str
     public_group: str
     app_name: str
+    # cBioPortal study_availability.enabled: leave out studies the portal answers 423 for.
+    study_availability: bool = False
     refresh_minutes: int = 5
     private_grace_minutes: int = 15
     # Who the policies apply TO: the restricted role (default), or one user.
@@ -262,6 +263,8 @@ class Params:
         validate_identifier("policy target", self.policy_target)
         validate_name("public group", self.public_group)
         validate_name("app name", self.app_name)
+        if not isinstance(self.study_availability, bool):
+            raise ValueError("study_availability must be a bool")
         if not 1 <= self.refresh_minutes <= 1440:
             raise ValueError("refresh_minutes must be in 1..1440")
         if not self.refresh_minutes < self.private_grace_minutes <= 7 * 1440:
@@ -282,6 +285,9 @@ def render(template: str, params: Params) -> str:
         TARGET: quote_identifier("policy target", params.policy_target),
         "__PUBLIC_GROUP__": escape_string(params.public_group),
         "__APP_NAME__": escape_string(params.app_name),
+        "__STUDY_AVAILABILITY__": "on" if params.study_availability else "off",
+        # cBioPortal's rule: a study is unavailable when its status is set and not 1.
+        "__STUDY_AVAILABLE__": "ifNull(status, 1) = 1" if params.study_availability else "1",
         "__REFRESH_MINUTES__": str(int(params.refresh_minutes)),
         "__PRIVATE_GRACE_MINUTES__": str(int(params.private_grace_minutes)),
     }
@@ -415,7 +421,7 @@ def legacy_layout(client, database: str) -> list[str]:
 
 
 def migration_statements(database: str) -> list[str]:
-    """Drop the previous layout; never touches user_study_manual.
+    """Drop the previous layout; never touches the grant tables.
 
     Between these drops and the end of user_study's first refresh, filtered
     queries fail (unknown table user_study) and then briefly see no private or
@@ -465,8 +471,8 @@ def apply(client, params: Params, log=print, *, migrate: bool = False) -> None:
             f"({'; '.join(legacy)}). To migrate: take this copy out of service (the inactive "
             "blue/green database, or study filtering off), then rerun apply with --migrate, "
             f"which drops {LEGACY_REFRESH_VIEW} and the user_study table, recreates user_study "
-            f"as a refreshable view and waits for its first refresh ({USER_STUDY_MANUAL_TABLE} "
-            "is kept); see docs/study-filtering-design.md"
+            "as a refreshable view and waits for its first refresh (grant tables are kept); "
+            "see docs/study-filtering-design.md"
         )
     if legacy:
         log(f"migrate {params.database}: {'; '.join(legacy)}")

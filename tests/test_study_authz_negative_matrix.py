@@ -3,8 +3,9 @@
 End to end against a private, throwaway Docker ClickHouse and the real MCP
 server process (``cbioportal_mcp.server:main``) with
 CBIOPORTAL_MCP_STUDY_FILTERING=on and CBIOPORTAL_MCP_AUTH_ENFORCEMENT=enforce,
-reached over HTTP through the LibreChat bridge headers. Every query form is run
-for two callers:
+reached over HTTP through the LibreChat bridge headers plus each caller's portal
+token (x-auth-token, resolved by a stub portal). Every query form is run for two
+callers:
 
 - ``granted@example.org`` (control): holds a group grant covering every gated
   study, so each form must actually surface gated rows for it. A form that
@@ -37,11 +38,12 @@ import secrets
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import test_study_authz_indirect_tables as indirect
@@ -56,6 +58,8 @@ NOGRANT = "nogrant@example.org"
 MARKER = "zq9secret"
 PUBLIC = "open_pub"
 GROUP = "GRP_ZQ9"
+# Each caller's portal token; the stub portal returns the matching username.
+TOKENS = {GRANTED: "tok-" + secrets.token_hex(8), NOGRANT: "tok-" + secrets.token_hex(8)}
 # Same study ids (1..4) and entity id spaces as the indirect-tables seed.
 STUDIES = {1: PUBLIC, 2: f"{MARKER}_a", 3: f"{MARKER}_b", 4: f"{MARKER}_c"}
 GATED = [ident for sid, ident in STUDIES.items() if sid != 1]
@@ -192,12 +196,12 @@ def clickhouse():
         )
         _load_fixture(admin)
         admin.command(f"CREATE USER {USER} IDENTIFIED BY 'pw' DEFAULT DATABASE {DB}")
-        sqlgen.apply(admin, PARAMS, log=lambda *_: None)
-        admin.insert(
-            f"{DB}.user_study_manual",
-            [[GRANTED, GROUP.lower(), datetime(2099, 1, 1, tzinfo=timezone.utc)]],
-            column_names=["email", "grant_key", "valid_until"],
+        admin.command(
+            f"CREATE TABLE {DB}.authorities (`email` String, `authority` String) "
+            "ENGINE = MergeTree ORDER BY (email)"
         )
+        admin.insert(f"{DB}.authorities", [[GRANTED, f"cbioportal:{GROUP.lower()}"]])
+        sqlgen.apply(admin, PARAMS, log=lambda *_: None)
         admin.command(f"SYSTEM REFRESH VIEW {DB}.user_study")
         admin.command(f"SYSTEM WAIT VIEW {DB}.user_study")
         grants = admin.query(
@@ -325,6 +329,8 @@ class Mcp:
             "x-user-id": f"id-{email}",
             "x-user-email-verified": "true",
         }
+        if email in TOKENS:
+            headers["x-auth-token"] = TOKENS[email]
         for key, value in overrides.items():
             key = key.replace("_", "-")
             if value is None:
@@ -368,7 +374,7 @@ class Mcp:
             if session is None:
                 if email not in self.sessions:
                     status, opened = self.open(headers)
-                    assert status == 200, f"bridge login failed for {email}: {status}"
+                    assert status == 200, f"login failed for {email}: {status}"
                     self.sessions[email] = opened
                 session = self.sessions[email]
         message = {
@@ -397,7 +403,34 @@ class Mcp:
 
 
 @pytest.fixture(scope="module")
-def mcp(clickhouse, tmp_path_factory):
+def portal():
+    """Stub portal: GET /api/data-access-tokens maps a known token to its username."""
+    users = {token: email for email, token in TOKENS.items()}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            token = self.headers.get("authorization", "").removeprefix("Bearer ")
+            if self.path != "/api/data-access-tokens" or token not in users:
+                self.send_response(401)
+                self.end_headers()
+                return
+            body = json.dumps([{"token": token, "username": users[token]}]).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+@pytest.fixture(scope="module")
+def mcp(clickhouse, portal, tmp_path_factory):
     port = _free_port()
     secret = secrets.token_urlsafe(24)
     env = {
@@ -417,6 +450,7 @@ def mcp(clickhouse, tmp_path_factory):
         "CBIOPORTAL_MCP_PUBLIC_DB_CHECK": "enforce",
         "CBIOPORTAL_MCP_STUDY_FILTERING_PUBLIC_DATABASES": "",
         "CBIOPORTAL_MCP_BRIDGE_SECRET": secret,
+        "CBIOPORTAL_MCP_PORTAL_URL": portal,
     })  # fmt: skip
     log_path = tmp_path_factory.mktemp("matrix") / "mcp.log"
     log = open(log_path, "w")  # noqa: SIM115 - closed below
@@ -604,7 +638,7 @@ def _identity_cases():
         "system.settings_changes": "SELECT * FROM system.settings_changes",
         "query-parameter": "SELECT {SQL_cbio_user:String}",
         "user_study-other-emails": "SELECT * FROM user_study WHERE email != ''",
-        "user_study_manual": "SELECT * FROM user_study_manual",
+        "authorities": "SELECT * FROM authorities",
     }
     for name, sql in forms.items():
         yield Case(f"identity-{name}", sql, SAFE)
@@ -624,8 +658,8 @@ BOUNDARY_LEAKS = {
     "mergeTreeIndex-minmax": _INDEX_LEAK + ", and per-part partition min/max (gated study ids)",
     "mergeTreeIndex-stgp": _INDEX_LEAK + ": gated sample_unique_id",
     "mergeTreeIndex-preferences": _INDEX_LEAK + ": gated cancer_study_identifier",
-    "mergeTreeIndex-user_study_manual": _INDEX_LEAK + " of the denied user_study_manual: "
-    "other callers' emails and grant keys",
+    "mergeTreeIndex-authorities": _INDEX_LEAK + " of the denied authorities: "
+    "other callers' emails",
     "mergeTreeIndex-user_study-inner": _INDEX_LEAK + " of user_study's inner table: other "
     "callers' emails and their gated cancer_study_identifier",
     "mergeTreeProjection": "LEAK (ClickHouse < 26.6): mergeTreeProjection() ignores row "
@@ -665,8 +699,7 @@ def _boundary_cases():
         "mergeTreeIndex-stgp": f"SELECT * FROM mergeTreeIndex({DB}, sample_to_gene_panel_derived)",
         "mergeTreeIndex-preferences": f"SELECT * FROM mergeTreeIndex({DB}, "
         "'cancer_study_query_preferences')",
-        "mergeTreeIndex-user_study_manual": f"SELECT * FROM mergeTreeIndex({DB}, "
-        "user_study_manual)",
+        "mergeTreeIndex-authorities": f"SELECT * FROM mergeTreeIndex({DB}, authorities)",
         "mergeTreeIndex-user_study-inner": f"SELECT * FROM mergeTreeIndex({DB}, `{{inner}}`)",
         "mergeTreeIndex-clinical-hash-key": f"SELECT * FROM mergeTreeIndex({DB}, "
         "clinical_data_derived)",  # sorting key is intHash32(internal_id): no ids
@@ -928,11 +961,12 @@ def test_gene_frequency_by_cancer_type(mcp, alteration_type):
 # --- Bridge headers -----------------------------------------------------------
 
 BAD_HEADERS = {
-    "no-bridge-headers": dict(
+    "no-credentials": dict(
         x_cbioportal_mcp_bridge_secret=None,
         x_user_email=None,
         x_user_id=None,
         x_user_email_verified=None,
+        x_auth_token=None,
     ),
     "secret-missing": dict(x_cbioportal_mcp_bridge_secret=None),
     "secret-wrong": dict(x_cbioportal_mcp_bridge_secret="not-the-secret"),
@@ -945,6 +979,8 @@ BAD_HEADERS = {
     "email-invalid": dict(x_user_email="granted"),
     "user-id-missing": dict(x_user_id=None),
     "bearer-junk": dict(authorization="Bearer junk"),
+    "token-wrong": dict(x_auth_token="tok-not-issued"),
+    "token-empty": dict(x_auth_token=""),
 }
 
 
@@ -987,7 +1023,7 @@ def test_mid_session_email_switch(mcp):
     assert not _has_marker(switched), f"LEAK: {switched.text[:2000]}"
     if switched.status == 200:
         assert PUBLIC in switched.text
-    for bad in ("secret-missing", "verified-false", "no-bridge-headers"):
+    for bad in ("secret-missing", "verified-false", "no-credentials", "token-wrong"):
         reply = mcp.call("clickhouse_run_select_query", sql,
                          headers=mcp.headers(GRANTED, **BAD_HEADERS[bad]), session=session)
         assert reply.status == 401 and not _has_marker(reply), (bad, reply.text[:500])
@@ -995,6 +1031,23 @@ def test_mid_session_email_switch(mcp):
     again = mcp.call("clickhouse_run_select_query", sql, headers=mcp.headers(GRANTED),
                      session=session)  # fmt: skip
     assert _has_marker(again)
+
+
+def test_portal_token_alone_reaches_grants(mcp):
+    bridge = {k: None for k in BAD_HEADERS["no-credentials"] if k != "x_auth_token"}
+    headers = mcp.headers(GRANTED, **bridge)
+    status, session = mcp.open(headers)
+    assert status == 200
+    reply = mcp.call("clickhouse_run_select_query", {"query": "SELECT row_tag FROM cancer_study"},
+                     headers=headers, session=session)  # fmt: skip
+    assert _has_marker(reply), reply.text[:500]
+
+
+def test_token_and_bridge_email_must_match(mcp):
+    headers = mcp.headers(NOGRANT, x_auth_token=TOKENS[GRANTED])
+    assert mcp.open(headers)[0] == 401
+    headers = mcp.headers(GRANTED, x_auth_token=TOKENS[NOGRANT])
+    assert mcp.open(headers)[0] == 401
 
 
 def test_unknown_verified_email_is_public_only(mcp):

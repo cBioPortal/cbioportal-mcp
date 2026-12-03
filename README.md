@@ -75,7 +75,7 @@ The four `CBIOPORTAL_MCP_*` switches above choose between:
 
 - **off**: no extra checks. Every current deployment runs this way.
 - **public-database check**: refuse to serve study data if the database contains private studies.
-- **study filtering**: each user sees public studies plus those granted to their email, enforced by ClickHouse row policies. Needs login (Google OAuth and/or the LibreChat bridge).
+- **study filtering**: each user sees public studies plus those granted to their portal username (cBioPortal's `authorities`), enforced by ClickHouse row policies. Private studies need the user's cBioPortal data access token (`x-auth-token`); Google OAuth and the LibreChat bridge see public studies only.
 
 They have no defaults over HTTP: a missing or misspelled value refuses startup. If a check fails at startup, the server keeps running but blocks study data; `GET /health` reports `study_data_available` and a `reason`.
 

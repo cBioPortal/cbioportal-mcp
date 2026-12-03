@@ -6,6 +6,7 @@ WITH
     now64(3, 'UTC') AS refreshed_at,
     refreshed_at + toIntervalMinute(__PRIVATE_GRACE_MINUTES__) AS private_until,
     upperUTF8('__PUBLIC_GROUP__') AS public_group,
+    upperUTF8('__APP_NAME__:') AS app_prefix,
     studies AS (
         -- groups rule: split on ';', drop empty entries, whole-entry
         -- case-insensitive comparison, no trimming.
@@ -15,6 +16,8 @@ WITH
             arrayMap(g -> upperUTF8(g), arrayFilter(g -> g != '', splitByChar(';', ifNull(`groups`, '')))) AS group_keys
         FROM __CLICKHOUSE_DATABASE__.cancer_study
         WHERE cancer_study_identifier IS NOT NULL AND cancer_study_identifier != ''
+          -- study_availability on: unavailable studies get no public or private row.
+          AND __STUDY_AVAILABLE__
     ),
     study_keys AS (
         -- Every grant key that unlocks a study (cBioPortal's rules).
@@ -29,15 +32,25 @@ WITH
             ))) AS match_key
         FROM studies
     ),
-    grants AS (
+    authority_keys AS (
+        -- cBioPortal authorities, normalized like CancerStudyPermissionEvaluator
+        -- (groups.normalize_authority): strip a leading ROLE_ (case-sensitive),
+        -- then upper-case.
         SELECT
             lowerUTF8(email) AS email,
-            upperUTF8(grant_key) AS match_key,
-            least(valid_until, private_until) AS valid_until,
-            'manual' AS source,
+            upperUTF8(replaceRegexpOne(authority, '^ROLE_', '')) AS stripped
+        FROM __CLICKHOUSE_DATABASE__.authorities
+    ),
+    grants AS (
+        -- filter_groups_by_appname (cBioPortal's default): only '<app>:<key>' authorities count.
+        SELECT
+            email,
+            if(startsWith(stripped, app_prefix), substring(stripped, length(app_prefix) + 1), '') AS match_key,
+            private_until AS valid_until,
+            'authorities' AS source,
             refreshed_at AS issued_at
-        FROM __CLICKHOUSE_DATABASE__.user_study_manual
-        WHERE lowerUTF8(email) != '' AND grant_key != '' AND valid_until > refreshed_at
+        FROM authority_keys
+        WHERE email != '' AND match_key != ''
     )
 SELECT
     '' AS email,
