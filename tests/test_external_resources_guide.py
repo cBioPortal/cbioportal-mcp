@@ -27,21 +27,19 @@ def _run_discovery_query(definitions):
         db.create_function("concat", -1, lambda *parts: "".join(parts))
         db.executescript(
             """
-            CREATE TABLE cancer_study (cancer_study_id INTEGER, cancer_study_identifier TEXT);
             CREATE TABLE resource_definition (
                 resource_id TEXT, display_name TEXT, description TEXT,
-                resource_type TEXT, cancer_study_id INTEGER
+                resource_type TEXT, cancer_study_identifier TEXT
             );
             CREATE TABLE resource (
-                resource_id TEXT, cancer_study_id INTEGER, resource_scope TEXT,
+                resource_id TEXT, cancer_study_identifier TEXT, resource_scope TEXT,
                 sample_id TEXT, patient_id TEXT, url TEXT
             );
-            INSERT INTO cancer_study VALUES (1, 'crc_hta11_htan_2021');
             """
         )
-        db.executemany("INSERT INTO resource_definition VALUES (?, ?, ?, 'SAMPLE', 1)", definitions)
+        db.executemany("INSERT INTO resource_definition VALUES (?, ?, ?, 'SAMPLE', 'crc_hta11_htan_2021')", definitions)
         db.executemany(
-            "INSERT INTO resource VALUES (?, 1, 'SAMPLE', 'S1', NULL, 'https://example.org')",
+            "INSERT INTO resource VALUES (?, 'crc_hta11_htan_2021', 'SAMPLE', 'S1', NULL, 'https://example.org')",
             [(resource_id,) for resource_id, _, _ in definitions],
         )
         return [row[1] for row in db.execute(_discovery_query())]

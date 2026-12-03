@@ -41,18 +41,23 @@ JOIN sample s ON s.internal_id = sll.sample_id;
 -- ============================================================================
 -- genetic_profile, clinical_attribute_meta, resource, resource_definition and
 -- cancer_study_tags only carry the numeric cancer_study_id. Each is rebuilt
--- with cancer_study_identifier added and swapped in with EXCHANGE TABLES, as
--- sql/6 does for cancer_study (CREATE TABLE ... AS keeps the engine and the
--- column comments). The tables are small (thousands of rows).
+-- with cancer_study_identifier in its place and swapped in with EXCHANGE
+-- TABLES, as sql/6 does for cancer_study (CREATE TABLE ... AS keeps the column
+-- comments). cancer_study_id is in some of their sort keys, so the copy starts
+-- with an empty key and is then sorted by cancer_study_identifier. The tables
+-- are small (tens of thousands of rows at most), and cancer_study stays the
+-- only table with the numeric id.
 -- ============================================================================
 
 ALTER TABLE genetic_profile DROP COLUMN IF EXISTS cancer_study_identifier;
 DROP TABLE IF EXISTS genetic_profile_with_study;
-CREATE TABLE genetic_profile_with_study AS genetic_profile;
+CREATE TABLE genetic_profile_with_study AS genetic_profile ENGINE = MergeTree ORDER BY tuple();
 ALTER TABLE genetic_profile_with_study
-    ADD COLUMN cancer_study_identifier LowCardinality(String) COMMENT 'Study identifier (cancer_study.cancer_study_identifier) for cancer_study_id.';
+    ADD COLUMN cancer_study_identifier LowCardinality(String) COMMENT 'Study identifier (cancer_study.cancer_study_identifier).',
+    MODIFY ORDER BY cancer_study_identifier;
+ALTER TABLE genetic_profile_with_study DROP COLUMN cancer_study_id;
 INSERT INTO genetic_profile_with_study
-SELECT t.*, assumeNotNull(cs.cancer_study_identifier)
+SELECT t.* EXCEPT (cancer_study_id), assumeNotNull(cs.cancer_study_identifier)
 FROM genetic_profile AS t
 JOIN cancer_study AS cs ON t.cancer_study_id = cs.cancer_study_id;
 EXCHANGE TABLES genetic_profile AND genetic_profile_with_study;
@@ -60,11 +65,13 @@ DROP TABLE genetic_profile_with_study;
 
 ALTER TABLE clinical_attribute_meta DROP COLUMN IF EXISTS cancer_study_identifier;
 DROP TABLE IF EXISTS clinical_attribute_meta_with_study;
-CREATE TABLE clinical_attribute_meta_with_study AS clinical_attribute_meta;
+CREATE TABLE clinical_attribute_meta_with_study AS clinical_attribute_meta ENGINE = MergeTree ORDER BY tuple();
 ALTER TABLE clinical_attribute_meta_with_study
-    ADD COLUMN cancer_study_identifier LowCardinality(String) COMMENT 'Study identifier (cancer_study.cancer_study_identifier) for cancer_study_id.';
+    ADD COLUMN cancer_study_identifier LowCardinality(String) COMMENT 'Study identifier (cancer_study.cancer_study_identifier).',
+    MODIFY ORDER BY cancer_study_identifier;
+ALTER TABLE clinical_attribute_meta_with_study DROP COLUMN cancer_study_id;
 INSERT INTO clinical_attribute_meta_with_study
-SELECT t.*, assumeNotNull(cs.cancer_study_identifier)
+SELECT t.* EXCEPT (cancer_study_id), assumeNotNull(cs.cancer_study_identifier)
 FROM clinical_attribute_meta AS t
 JOIN cancer_study AS cs ON t.cancer_study_id = cs.cancer_study_id;
 EXCHANGE TABLES clinical_attribute_meta AND clinical_attribute_meta_with_study;
@@ -72,11 +79,13 @@ DROP TABLE clinical_attribute_meta_with_study;
 
 ALTER TABLE resource DROP COLUMN IF EXISTS cancer_study_identifier;
 DROP TABLE IF EXISTS resource_with_study;
-CREATE TABLE resource_with_study AS resource;
+CREATE TABLE resource_with_study AS resource ENGINE = MergeTree ORDER BY tuple();
 ALTER TABLE resource_with_study
-    ADD COLUMN cancer_study_identifier LowCardinality(String) COMMENT 'Study identifier (cancer_study.cancer_study_identifier) for cancer_study_id.';
+    ADD COLUMN cancer_study_identifier LowCardinality(String) COMMENT 'Study identifier (cancer_study.cancer_study_identifier).',
+    MODIFY ORDER BY cancer_study_identifier;
+ALTER TABLE resource_with_study DROP COLUMN cancer_study_id;
 INSERT INTO resource_with_study
-SELECT t.*, assumeNotNull(cs.cancer_study_identifier)
+SELECT t.* EXCEPT (cancer_study_id), assumeNotNull(cs.cancer_study_identifier)
 FROM resource AS t
 JOIN cancer_study AS cs ON t.cancer_study_id = cs.cancer_study_id;
 EXCHANGE TABLES resource AND resource_with_study;
@@ -84,11 +93,13 @@ DROP TABLE resource_with_study;
 
 ALTER TABLE resource_definition DROP COLUMN IF EXISTS cancer_study_identifier;
 DROP TABLE IF EXISTS resource_definition_with_study;
-CREATE TABLE resource_definition_with_study AS resource_definition;
+CREATE TABLE resource_definition_with_study AS resource_definition ENGINE = MergeTree ORDER BY tuple();
 ALTER TABLE resource_definition_with_study
-    ADD COLUMN cancer_study_identifier LowCardinality(String) COMMENT 'Study identifier (cancer_study.cancer_study_identifier) for cancer_study_id.';
+    ADD COLUMN cancer_study_identifier LowCardinality(String) COMMENT 'Study identifier (cancer_study.cancer_study_identifier).',
+    MODIFY ORDER BY cancer_study_identifier;
+ALTER TABLE resource_definition_with_study DROP COLUMN cancer_study_id;
 INSERT INTO resource_definition_with_study
-SELECT t.*, assumeNotNull(cs.cancer_study_identifier)
+SELECT t.* EXCEPT (cancer_study_id), assumeNotNull(cs.cancer_study_identifier)
 FROM resource_definition AS t
 JOIN cancer_study AS cs ON t.cancer_study_id = cs.cancer_study_id;
 EXCHANGE TABLES resource_definition AND resource_definition_with_study;
@@ -96,11 +107,13 @@ DROP TABLE resource_definition_with_study;
 
 ALTER TABLE cancer_study_tags DROP COLUMN IF EXISTS cancer_study_identifier;
 DROP TABLE IF EXISTS cancer_study_tags_with_study;
-CREATE TABLE cancer_study_tags_with_study AS cancer_study_tags;
+CREATE TABLE cancer_study_tags_with_study AS cancer_study_tags ENGINE = MergeTree ORDER BY tuple();
 ALTER TABLE cancer_study_tags_with_study
-    ADD COLUMN cancer_study_identifier LowCardinality(String) COMMENT 'Study identifier (cancer_study.cancer_study_identifier) for cancer_study_id.';
+    ADD COLUMN cancer_study_identifier LowCardinality(String) COMMENT 'Study identifier (cancer_study.cancer_study_identifier).',
+    MODIFY ORDER BY cancer_study_identifier;
+ALTER TABLE cancer_study_tags_with_study DROP COLUMN cancer_study_id;
 INSERT INTO cancer_study_tags_with_study
-SELECT t.*, assumeNotNull(cs.cancer_study_identifier)
+SELECT t.* EXCEPT (cancer_study_id), assumeNotNull(cs.cancer_study_identifier)
 FROM cancer_study_tags AS t
 JOIN cancer_study AS cs ON t.cancer_study_id = cs.cancer_study_id;
 EXCHANGE TABLES cancer_study_tags AND cancer_study_tags_with_study;

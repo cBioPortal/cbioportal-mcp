@@ -551,9 +551,8 @@ WHERE display_name ILIKE '%Minerva%' OR description ILIKE '%Minerva%';
 -- Step 3: Check sample-level resource links for matching studies
 SELECT r.url, rd.display_name as resource_name, r.sample_id
 FROM resource r
-JOIN resource_definition rd ON r.resource_id = rd.resource_id AND r.cancer_study_id = rd.cancer_study_id
-JOIN cancer_study cs ON r.cancer_study_id = cs.cancer_study_id
-WHERE r.resource_scope = 'SAMPLE' AND cs.cancer_study_identifier ILIKE '%htan%';
+JOIN resource_definition rd ON r.resource_id = rd.resource_id AND r.cancer_study_identifier = rd.cancer_study_identifier
+WHERE r.resource_scope = 'SAMPLE' AND r.cancer_study_identifier ILIKE '%htan%';
 ```
 
 **Key rule:** cBioPortal stores external resource links in `resource` (with `resource_scope` values `SAMPLE`, `PATIENT`, or `STUDY`) and `resource_definition` tables. Always check these before saying something is out of scope.

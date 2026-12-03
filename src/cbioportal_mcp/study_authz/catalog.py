@@ -78,8 +78,8 @@ def _via_sample(column: str) -> Via:
     return Via(column, "sample", "internal_id", _via_patient("patient_id"))
 
 
-def _via_profile(column: str = "genetic_profile_id", key: str = "genetic_profile_id") -> Via:
-    return Via(column, "genetic_profile", key, StudyId("cancer_study_id"))
+def _via_profile(column: str = "genetic_profile_id") -> Via:
+    return Via(column, "genetic_profile", "genetic_profile_id", StudyIdentifier("cancer_study_identifier"))
 
 
 STUDY_SCOPED_TABLE_PATHS: dict[str, StudyPath] = {
@@ -101,6 +101,8 @@ STUDY_SCOPED_TABLE_PATHS: dict[str, StudyPath] = {
     "genetic_profile": StudyIdentifier("cancer_study_identifier"),
     "clinical_attribute_meta": StudyIdentifier("cancer_study_identifier"),
     "cancer_study_tags": StudyIdentifier("cancer_study_identifier"),
+    "generic_assay_data_derived": StudyIdentifier("cancer_study_identifier"),
+    "generic_assay_profile_entity_derived": StudyIdentifier("cancer_study_identifier"),
     # cancer_study_id -> cancer_study.
     "copy_number_seg": StudyId("cancer_study_id"),
     "copy_number_seg_file": StudyId("cancer_study_id"),
@@ -133,8 +135,6 @@ STUDY_SCOPED_TABLE_PATHS: dict[str, StudyPath] = {
     "sample_cna_event": _via_profile(),
     "sample_profile": _via_profile(),
     "structural_variant": _via_profile(),
-    "generic_assay_data_derived": _via_profile("profile_stable_id", "stable_id"),
-    "generic_assay_profile_entity_derived": _via_profile("profile_stable_id", "stable_id"),
     # Through another study-scoped child table.
     "clinical_event_data": Via(
         "clinical_event_id", "clinical_event", "clinical_event_id", _via_patient("patient_id")
@@ -180,7 +180,9 @@ STUDY_LINK_COLUMNS = frozenset(
         "sample_unique_id",
         "patient_unique_id",
         "genetic_profile_stable_id",
-        "studyid",  # mutation_derived in copies that sql/8 has not prepared
+        # Copies that sql/8 has not prepared: mutation_derived, generic assay tables.
+        "studyid",
+        "profile_stable_id",
     }
 ) | frozenset(
     path.column.lower()
