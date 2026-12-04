@@ -6,6 +6,7 @@
 - When reporting across multiple studies, show **ranges** (e.g., "TP53 is mutated in 30–60% of samples") rather than a single average
 - **NEVER** sum mutation events across studies to compute an aggregate frequency — this can exceed 100% due to double-counting
 - Warn users that samples may overlap across cohorts (e.g., MSK studies may share patients)
+- **Clonal hematopoiesis studies (`msk_ch_*`) sequence blood, not tumor.** Exclude them from tumor mutation, VAF and CNA questions even when their `CANCER_TYPE` matches; see `cbioportal://common-pitfalls#25`.
 - **Choose and state the counting unit** from the question: patients when it asks about patients, samples when it asks about samples or for a mutation/alteration frequency (what the portal and the frequency views report).
 - **For "across cancer types" questions**, jump to the [Cross-Cancer-Type Mutation Frequency](#cross-cancer-type-mutation-frequency) section below — there is one correct recipe and several common wrong ones.
 

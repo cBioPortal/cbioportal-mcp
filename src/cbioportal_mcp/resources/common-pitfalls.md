@@ -867,6 +867,14 @@ Every study-scoped table has the study id as `cancer_study_identifier` (never `s
 
 **Do not call the tool by a guessed name.** The tool is `clickhouse_run_select_query` exactly as listed; suffixed or prefixed variants fail with "Tool ... not found". Issue each tool call once; do not edit a call while it is running.
 
+### 25. CLONAL HEMATOPOIESIS STUDIES ARE BLOOD, NOT TUMOR
+
+`msk_ch_2020`, `msk_ch_2023` and `msk_ch_ped_2021` sequence **blood** (normal) samples (ids like `P-0000004-N01`, `P-0000012-N02-IM6`). Their mutations are clonal hematopoiesis variants (DNMT3A, TET2, ASXL1, PPM1D, …), not the tumor's somatic mutations. `CANCER_TYPE` / `CANCER_TYPE_DETAILED` / `ONCOTREE_CODE` there describe the patient's solid tumor, so a cancer-type filter such as `CANCER_TYPE_DETAILED = 'Chordoma'` still returns blood mutations.
+
+- For "mutations / VAFs / CNAs in <tumor type>", exclude `msk_ch_*` studies. Use tumor studies (e.g. `msk_impact_50k_2026`, `msk_impact_2017`, disease-specific studies).
+- Count CH-study patients as "patients with this tumor type who had CH profiling", never as tumor-sequenced patients.
+- Use them only when the question is about clonal hematopoiesis, or explicitly label their numbers as blood/CH.
+
 ## Validation Checklist
 
 Before trusting your results, ask:
