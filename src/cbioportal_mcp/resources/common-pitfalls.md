@@ -551,9 +551,8 @@ WHERE display_name ILIKE '%Minerva%' OR description ILIKE '%Minerva%';
 -- Step 3: Check sample-level resource links for matching studies
 SELECT r.url, rd.display_name as resource_name, r.sample_id
 FROM resource r
-JOIN resource_definition rd ON r.resource_id = rd.resource_id AND r.cancer_study_id = rd.cancer_study_id
-JOIN cancer_study cs ON r.cancer_study_id = cs.cancer_study_id
-WHERE r.resource_scope = 'SAMPLE' AND cs.cancer_study_identifier ILIKE '%htan%';
+JOIN resource_definition rd ON r.resource_id = rd.resource_id AND r.cancer_study_identifier = rd.cancer_study_identifier
+WHERE r.resource_scope = 'SAMPLE' AND r.cancer_study_identifier ILIKE '%htan%';
 ```
 
 **Key rule:** cBioPortal stores external resource links in `resource` (with `resource_scope` values `SAMPLE`, `PATIENT`, or `STUDY`) and `resource_definition` tables. Always check these before saying something is out of scope.
@@ -858,11 +857,11 @@ SELECT s FROM a WHERE sample_unique_id IN (SELECT sample_unique_id FROM b)
 
 | Table | Real columns | Commonly invented |
 |-------|--------------|-------------------|
-| `genetic_profile` | `genetic_profile_id`, `stable_id`, `cancer_study_id`, `genetic_alteration_type`, `datatype`, `name` | `cancer_study_identifier`, `profile_name`, `molecular_profile_id` |
+| `genetic_profile` | `genetic_profile_id`, `stable_id`, `cancer_study_identifier`, `genetic_alteration_type`, `datatype`, `name` | `profile_name`, `molecular_profile_id` |
 | `genetic_alteration_derived` | `sample_unique_id`, `cancer_study_identifier`, `hugo_gene_symbol`, `profile_type`, `alteration_value` | `sample_id`, `protein_change` |
 | `cancer_study` | `cancer_study_id`, `cancer_study_identifier`, `type_of_cancer_id`, `sample_count`, ... | `type_of_cancer`, `patient_count` |
 
-For `sample_unique_id` / `cancer_study_identifier` use `sample_derived`, `clinical_data_derived`, `genomic_event_derived` or `genetic_alteration_derived`. When unsure, call `clickhouse_list_table_columns` once instead of retrying.
+Every study-scoped table has the study id as `cancer_study_identifier` (never `studyId` or `study_id`); filter on it directly instead of joining through `cancer_study`. For `sample_unique_id` use `sample_derived`, `clinical_data_derived`, `genomic_event_derived` or `genetic_alteration_derived`. When unsure, call `clickhouse_list_table_columns` once instead of retrying.
 
 **Table-function output columns.** The gene-parameter views (`gene_mutation_frequency_in_study`, `gene_mutation_frequency_in_studies`, `gene_mutation_frequency_by_cancer_type`, `gene_alteration_frequency_by_cancer_type`, `gene_mutation_variants_in_study`) echo the gene as `hugo_gene_symbol`, so several genes can be stacked with `UNION ALL`. Output columns are those documented in each view's header comment; `top_*` views return one row per gene with `hugo_gene_symbol`.
 

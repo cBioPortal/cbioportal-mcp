@@ -73,8 +73,6 @@ SEED_COLUMNS = {
     "sample_cna_event": "cna_event_id genetic_profile_id",
     "sample_profile": "genetic_profile_id",
     "structural_variant": "genetic_profile_id",
-    "generic_assay_data_derived": "profile_stable_id",
-    "generic_assay_profile_entity_derived": "profile_stable_id",
     "clinical_event_data": "clinical_event_id",
     "gistic": "gistic_roi_id cancer_study_id",
     "gistic_to_gene": "gistic_roi_id",
@@ -116,7 +114,7 @@ INTERNAL_ID_ENTITIES = {
     "clinical_sample": "sample",
     "resource_sample": "sample",
 }
-STRING_COLUMNS = {"stable_id", "profile_stable_id"}
+STRING_COLUMNS = {"stable_id"}
 NULLABLE_COLUMNS = {"cancer_study_identifier", "groups"}
 
 
@@ -317,7 +315,7 @@ def _load_fixture(server: Server) -> None:
     for table, column_names in SEED_COLUMNS.items():
         if table == "genetic_profile":
             continue
-        profile_columns = {"genetic_profile_id", "profile_stable_id"} & set(column_names.split())
+        profile_columns = {"genetic_profile_id"} & set(column_names.split())
         if not profile_columns:
             continue
         assert len(profile_columns) == 1, f"Ambiguous profile-child seed for {table}"
@@ -325,7 +323,7 @@ def _load_fixture(server: Server) -> None:
         row = dict(server.rows[table][1])  # Other foreign keys still belong to A.
         row.update(
             {
-                column: "profile_305" if column == "profile_stable_id" else 305,
+                column: 305,
                 "row_tag": "unlinked_A_child",
             }
         )

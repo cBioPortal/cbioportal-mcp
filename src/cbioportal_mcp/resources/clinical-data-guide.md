@@ -40,15 +40,9 @@ WHERE
 SELECT
     attr_id,
     description,
-    patient_attribute,
-    cancer_study_id
+    patient_attribute
 FROM clinical_attribute_meta
-WHERE
-    cancer_study_id = (
-        SELECT cancer_study_id
-        FROM cancer_study
-        WHERE cancer_study_identifier = 'your_study_id'
-    )
+WHERE cancer_study_identifier = 'your_study_id'
 ORDER BY patient_attribute, attr_id;
 ```
 
@@ -56,7 +50,7 @@ ORDER BY patient_attribute, attr_id;
 - **attr_id**: matches `attribute_name` in `clinical_data_derived`
 - **description**: human-readable description of the attribute
 - **patient_attribute**: true = patient attribute, false = sample attribute
-- **cancer_study_id**: links to cancer_study table (filter by study)
+- **cancer_study_identifier**: the study (filter by study)
 
 ## Attribute Semantics and Matching
 

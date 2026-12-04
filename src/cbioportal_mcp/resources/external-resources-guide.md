@@ -37,7 +37,7 @@ List the resource names that exist with `SELECT DISTINCT arrayJoin(mapKeys(resou
 
 The map counts sample- and patient-level resources only. For study-level links (`resource` with `resource_scope = 'STUDY'`) and for the URLs themselves, use the queries below.
 
-`resource.sample_id` and `resource.patient_id` are nullable stable string IDs, scoped by `cancer_study_id`; they are not internal numeric IDs. Join patients on `patient.stable_id` plus study ID. To resolve a sample, join `sample.stable_id` and use its patient to constrain the study. Resource definitions also belong to a study.
+`resource.sample_id` and `resource.patient_id` are nullable stable string IDs within the study (`cancer_study_identifier`); they are not internal numeric IDs. To join them to `sample_derived` or `clinical_data_derived`, build the unique id: `sample_unique_id = concat(r.cancer_study_identifier, '_', r.sample_id)` (patients: `patient_unique_id` the same way). Resource definitions also belong to a study.
 
 ## Discovery Query
 
@@ -49,18 +49,17 @@ SELECT
     rd.display_name,
     rd.description,
     rd.resource_type,
-    cs.cancer_study_identifier,
+    r.cancer_study_identifier,
     r.resource_scope,
     r.sample_id,
     r.patient_id,
     r.url
 FROM resource r
 JOIN resource_definition rd
-    ON r.resource_id = rd.resource_id AND r.cancer_study_id = rd.cancer_study_id
-JOIN cancer_study cs ON cs.cancer_study_id = r.cancer_study_id
+    ON r.resource_id = rd.resource_id AND r.cancer_study_identifier = rd.cancer_study_identifier
 WHERE match(lower(concat(rd.display_name, ' ', ifNull(rd.description, ''))),
             'minerva|image|pathology|histology|slide|h&e')
-ORDER BY cs.cancer_study_identifier, rd.display_name
+ORDER BY r.cancer_study_identifier, rd.display_name
 LIMIT 100;
 ```
 

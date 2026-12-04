@@ -109,6 +109,14 @@ DIRECT_DDL = [
     "CREATE TABLE {db}.cancer_study_query_preferences (preference_name String, "
     "cancer_study_identifier String, notes String, row_tag String) ENGINE = MergeTree "
     "ORDER BY (preference_name, cancer_study_identifier)",
+    # cancer_study_identifier as sql/8 adds it: an ALIAS on the large table.
+    "CREATE TABLE {db}.generic_assay_data_derived (profile_stable_id String, "
+    "profile_type String, row_tag String, cancer_study_identifier String ALIAS "
+    "substring(profile_stable_id, 1, length(profile_stable_id) - length(profile_type) - 1)) "
+    "ENGINE = MergeTree ORDER BY profile_type",
+    "CREATE TABLE {db}.generic_assay_profile_entity_derived (profile_stable_id String, "
+    "entity_stable_id String, cancer_study_identifier String, row_tag String) "
+    "ENGINE = MergeTree ORDER BY (profile_stable_id, entity_stable_id)",
     "CREATE TABLE {db}.gene (entrez_gene_id Int64, hugo_gene_symbol String) "
     "ENGINE = MergeTree ORDER BY entrez_gene_id",
     "CREATE TABLE {db}.gene_panel (internal_id Int64, stable_id String) "
@@ -137,6 +145,8 @@ DIRECT_TABLES = [
     "sample_to_gene_panel_derived",
     "genomic_event_derived",
     "cancer_study_query_preferences",
+    "generic_assay_data_derived",
+    "generic_assay_profile_entity_derived",
 ]
 
 
@@ -277,6 +287,15 @@ def _load_fixture(admin) -> None:
     admin.insert(f"{DB}.sample_to_gene_panel_derived", panels)
     admin.insert(f"{DB}.genomic_event_derived", events)
     admin.insert(f"{DB}.cancer_study_query_preferences", prefs)
+    admin.insert(
+        f"{DB}.generic_assay_data_derived",
+        [[f"{ident}_methylation", "methylation", ident] for ident in STUDIES.values()],
+        column_names=["profile_stable_id", "profile_type", "row_tag"],
+    )
+    admin.insert(
+        f"{DB}.generic_assay_profile_entity_derived",
+        [[f"{ident}_methylation", "cg1", ident, ident] for ident in STUDIES.values()],
+    )
     admin.insert(f"{DB}.gene", [[7157, "TP53"]])
     admin.insert(f"{DB}.gene_panel", [[1, "PANEL_X"]])
     admin.insert(f"{DB}.gene_panel_list", [[1, 7157]])

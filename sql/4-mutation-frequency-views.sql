@@ -911,8 +911,7 @@ CREATE VIEW gene_cna_distribution_in_study SQL SECURITY INVOKER AS
 WITH discrete_profiles AS (
     SELECT substring(gprof.stable_id, length({study:String}) + 2) AS profile_type
     FROM genetic_profile gprof
-    JOIN cancer_study cs ON gprof.cancer_study_id = cs.cancer_study_id
-    WHERE cs.cancer_study_identifier = {study:String}
+    WHERE gprof.cancer_study_identifier = {study:String}
       AND gprof.genetic_alteration_type = 'COPY_NUMBER_ALTERATION'
       AND gprof.datatype = 'DISCRETE'
 ),

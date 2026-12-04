@@ -61,40 +61,32 @@ TO __POLICY_TARGET__;
 
 -- 3. Study-scoped tables (catalog.STUDY_SCOPED_TABLE_PATHS).
 
--- allele_specific_copy_number: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_id -> cancer_study
+-- allele_specific_copy_number: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_allele_specific_copy_number
 ON __CLICKHOUSE_DATABASE__.allele_specific_copy_number
 AS PERMISSIVE FOR SELECT
 USING genetic_profile_id IN (
         SELECT genetic_profile_id
         FROM __CLICKHOUSE_DATABASE__.genetic_profile
-        WHERE cancer_study_id IN (
-            SELECT cancer_study_id
-            FROM __CLICKHOUSE_DATABASE__.cancer_study
-            WHERE cancer_study_identifier IN (
-                SELECT cancer_study_identifier
-                FROM __CLICKHOUSE_DATABASE__.user_study
-                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-            )
+        WHERE cancer_study_identifier IN (
+            SELECT cancer_study_identifier
+            FROM __CLICKHOUSE_DATABASE__.user_study
+            WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
         )
     )
 TO __POLICY_TARGET__;
 
--- alteration_driver_annotation: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_id -> cancer_study
+-- alteration_driver_annotation: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_alteration_driver_annotation
 ON __CLICKHOUSE_DATABASE__.alteration_driver_annotation
 AS PERMISSIVE FOR SELECT
 USING genetic_profile_id IN (
         SELECT genetic_profile_id
         FROM __CLICKHOUSE_DATABASE__.genetic_profile
-        WHERE cancer_study_id IN (
-            SELECT cancer_study_id
-            FROM __CLICKHOUSE_DATABASE__.cancer_study
-            WHERE cancer_study_identifier IN (
-                SELECT cancer_study_identifier
-                FROM __CLICKHOUSE_DATABASE__.user_study
-                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-            )
+        WHERE cancer_study_identifier IN (
+            SELECT cancer_study_identifier
+            FROM __CLICKHOUSE_DATABASE__.user_study
+            WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
         )
     )
 TO __POLICY_TARGET__;
@@ -260,7 +252,7 @@ USING internal_id IN (
     )
 TO __POLICY_TARGET__;
 
--- cna_event: cna_event_id -> sample_cna_event.cna_event_id | genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_id -> cancer_study
+-- cna_event: cna_event_id -> sample_cna_event.cna_event_id | genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_cna_event
 ON __CLICKHOUSE_DATABASE__.cna_event
 AS PERMISSIVE FOR SELECT
@@ -270,14 +262,10 @@ USING cna_event_id IN (
         WHERE genetic_profile_id IN (
             SELECT genetic_profile_id
             FROM __CLICKHOUSE_DATABASE__.genetic_profile
-            WHERE cancer_study_id IN (
-                SELECT cancer_study_id
-                FROM __CLICKHOUSE_DATABASE__.cancer_study
-                WHERE cancer_study_identifier IN (
-                    SELECT cancer_study_identifier
-                    FROM __CLICKHOUSE_DATABASE__.user_study
-                    WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-                )
+            WHERE cancer_study_identifier IN (
+                SELECT cancer_study_identifier
+                FROM __CLICKHOUSE_DATABASE__.user_study
+                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
             )
         )
     )
@@ -313,59 +301,39 @@ USING cancer_study_id IN (
     )
 TO __POLICY_TARGET__;
 
--- generic_assay_data_derived: profile_stable_id -> genetic_profile.stable_id | cancer_study_id -> cancer_study
+-- generic_assay_data_derived: cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_generic_assay_data_derived
 ON __CLICKHOUSE_DATABASE__.generic_assay_data_derived
 AS PERMISSIVE FOR SELECT
-USING profile_stable_id IN (
-        SELECT stable_id
-        FROM __CLICKHOUSE_DATABASE__.genetic_profile
-        WHERE cancer_study_id IN (
-            SELECT cancer_study_id
-            FROM __CLICKHOUSE_DATABASE__.cancer_study
-            WHERE cancer_study_identifier IN (
-                SELECT cancer_study_identifier
-                FROM __CLICKHOUSE_DATABASE__.user_study
-                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-            )
-        )
+USING cancer_study_identifier IN (
+        SELECT cancer_study_identifier
+        FROM __CLICKHOUSE_DATABASE__.user_study
+        WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
     )
 TO __POLICY_TARGET__;
 
--- generic_assay_profile_entity_derived: profile_stable_id -> genetic_profile.stable_id | cancer_study_id -> cancer_study
+-- generic_assay_profile_entity_derived: cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_generic_assay_profile_entity_derived
 ON __CLICKHOUSE_DATABASE__.generic_assay_profile_entity_derived
 AS PERMISSIVE FOR SELECT
-USING profile_stable_id IN (
-        SELECT stable_id
-        FROM __CLICKHOUSE_DATABASE__.genetic_profile
-        WHERE cancer_study_id IN (
-            SELECT cancer_study_id
-            FROM __CLICKHOUSE_DATABASE__.cancer_study
-            WHERE cancer_study_identifier IN (
-                SELECT cancer_study_identifier
-                FROM __CLICKHOUSE_DATABASE__.user_study
-                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-            )
-        )
+USING cancer_study_identifier IN (
+        SELECT cancer_study_identifier
+        FROM __CLICKHOUSE_DATABASE__.user_study
+        WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
     )
 TO __POLICY_TARGET__;
 
--- genetic_alteration: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_id -> cancer_study
+-- genetic_alteration: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_genetic_alteration
 ON __CLICKHOUSE_DATABASE__.genetic_alteration
 AS PERMISSIVE FOR SELECT
 USING genetic_profile_id IN (
         SELECT genetic_profile_id
         FROM __CLICKHOUSE_DATABASE__.genetic_profile
-        WHERE cancer_study_id IN (
-            SELECT cancer_study_id
-            FROM __CLICKHOUSE_DATABASE__.cancer_study
-            WHERE cancer_study_identifier IN (
-                SELECT cancer_study_identifier
-                FROM __CLICKHOUSE_DATABASE__.user_study
-                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-            )
+        WHERE cancer_study_identifier IN (
+            SELECT cancer_study_identifier
+            FROM __CLICKHOUSE_DATABASE__.user_study
+            WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
         )
     )
 TO __POLICY_TARGET__;
@@ -392,7 +360,7 @@ USING cancer_study_identifier IN (
     )
 TO __POLICY_TARGET__;
 
--- genetic_profile_link: referring_genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_id -> cancer_study AND referred_genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_id -> cancer_study
+-- genetic_profile_link: referring_genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_identifier AND referred_genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_genetic_profile_link
 ON __CLICKHOUSE_DATABASE__.genetic_profile_link
 AS PERMISSIVE FOR SELECT
@@ -400,47 +368,35 @@ USING (
         referring_genetic_profile_id IN (
             SELECT genetic_profile_id
             FROM __CLICKHOUSE_DATABASE__.genetic_profile
-            WHERE cancer_study_id IN (
-                SELECT cancer_study_id
-                FROM __CLICKHOUSE_DATABASE__.cancer_study
-                WHERE cancer_study_identifier IN (
-                    SELECT cancer_study_identifier
-                    FROM __CLICKHOUSE_DATABASE__.user_study
-                    WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-                )
+            WHERE cancer_study_identifier IN (
+                SELECT cancer_study_identifier
+                FROM __CLICKHOUSE_DATABASE__.user_study
+                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
             )
         )
         AND referred_genetic_profile_id IN (
             SELECT genetic_profile_id
             FROM __CLICKHOUSE_DATABASE__.genetic_profile
-            WHERE cancer_study_id IN (
-                SELECT cancer_study_id
-                FROM __CLICKHOUSE_DATABASE__.cancer_study
-                WHERE cancer_study_identifier IN (
-                    SELECT cancer_study_identifier
-                    FROM __CLICKHOUSE_DATABASE__.user_study
-                    WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-                )
+            WHERE cancer_study_identifier IN (
+                SELECT cancer_study_identifier
+                FROM __CLICKHOUSE_DATABASE__.user_study
+                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
             )
         )
     )
 TO __POLICY_TARGET__;
 
--- genetic_profile_samples: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_id -> cancer_study
+-- genetic_profile_samples: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_genetic_profile_samples
 ON __CLICKHOUSE_DATABASE__.genetic_profile_samples
 AS PERMISSIVE FOR SELECT
 USING genetic_profile_id IN (
         SELECT genetic_profile_id
         FROM __CLICKHOUSE_DATABASE__.genetic_profile
-        WHERE cancer_study_id IN (
-            SELECT cancer_study_id
-            FROM __CLICKHOUSE_DATABASE__.cancer_study
-            WHERE cancer_study_identifier IN (
-                SELECT cancer_study_identifier
-                FROM __CLICKHOUSE_DATABASE__.user_study
-                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-            )
+        WHERE cancer_study_identifier IN (
+            SELECT cancer_study_identifier
+            FROM __CLICKHOUSE_DATABASE__.user_study
+            WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
         )
     )
 TO __POLICY_TARGET__;
@@ -505,56 +461,48 @@ USING cancer_study_id IN (
     )
 TO __POLICY_TARGET__;
 
--- mutation: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_id -> cancer_study
+-- mutation: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_mutation
 ON __CLICKHOUSE_DATABASE__.mutation
 AS PERMISSIVE FOR SELECT
 USING genetic_profile_id IN (
         SELECT genetic_profile_id
         FROM __CLICKHOUSE_DATABASE__.genetic_profile
-        WHERE cancer_study_id IN (
-            SELECT cancer_study_id
-            FROM __CLICKHOUSE_DATABASE__.cancer_study
-            WHERE cancer_study_identifier IN (
-                SELECT cancer_study_identifier
-                FROM __CLICKHOUSE_DATABASE__.user_study
-                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-            )
+        WHERE cancer_study_identifier IN (
+            SELECT cancer_study_identifier
+            FROM __CLICKHOUSE_DATABASE__.user_study
+            WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
         )
     )
 TO __POLICY_TARGET__;
 
--- mutation_count_by_keyword: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_id -> cancer_study
+-- mutation_count_by_keyword: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_mutation_count_by_keyword
 ON __CLICKHOUSE_DATABASE__.mutation_count_by_keyword
 AS PERMISSIVE FOR SELECT
 USING genetic_profile_id IN (
         SELECT genetic_profile_id
         FROM __CLICKHOUSE_DATABASE__.genetic_profile
-        WHERE cancer_study_id IN (
-            SELECT cancer_study_id
-            FROM __CLICKHOUSE_DATABASE__.cancer_study
-            WHERE cancer_study_identifier IN (
-                SELECT cancer_study_identifier
-                FROM __CLICKHOUSE_DATABASE__.user_study
-                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-            )
+        WHERE cancer_study_identifier IN (
+            SELECT cancer_study_identifier
+            FROM __CLICKHOUSE_DATABASE__.user_study
+            WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
         )
     )
 TO __POLICY_TARGET__;
 
--- mutation_derived: studyId
+-- mutation_derived: cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_mutation_derived
 ON __CLICKHOUSE_DATABASE__.mutation_derived
 AS PERMISSIVE FOR SELECT
-USING studyId IN (
+USING cancer_study_identifier IN (
         SELECT cancer_study_identifier
         FROM __CLICKHOUSE_DATABASE__.user_study
         WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
     )
 TO __POLICY_TARGET__;
 
--- mutation_event: mutation_event_id -> mutation.mutation_event_id | genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_id -> cancer_study
+-- mutation_event: mutation_event_id -> mutation.mutation_event_id | genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_mutation_event
 ON __CLICKHOUSE_DATABASE__.mutation_event
 AS PERMISSIVE FOR SELECT
@@ -564,14 +512,10 @@ USING mutation_event_id IN (
         WHERE genetic_profile_id IN (
             SELECT genetic_profile_id
             FROM __CLICKHOUSE_DATABASE__.genetic_profile
-            WHERE cancer_study_id IN (
-                SELECT cancer_study_id
-                FROM __CLICKHOUSE_DATABASE__.cancer_study
-                WHERE cancer_study_identifier IN (
-                    SELECT cancer_study_identifier
-                    FROM __CLICKHOUSE_DATABASE__.user_study
-                    WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-                )
+            WHERE cancer_study_identifier IN (
+                SELECT cancer_study_identifier
+                FROM __CLICKHOUSE_DATABASE__.user_study
+                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
             )
         )
     )
@@ -690,21 +634,17 @@ USING patient_id IN (
     )
 TO __POLICY_TARGET__;
 
--- sample_cna_event: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_id -> cancer_study
+-- sample_cna_event: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_sample_cna_event
 ON __CLICKHOUSE_DATABASE__.sample_cna_event
 AS PERMISSIVE FOR SELECT
 USING genetic_profile_id IN (
         SELECT genetic_profile_id
         FROM __CLICKHOUSE_DATABASE__.genetic_profile
-        WHERE cancer_study_id IN (
-            SELECT cancer_study_id
-            FROM __CLICKHOUSE_DATABASE__.cancer_study
-            WHERE cancer_study_identifier IN (
-                SELECT cancer_study_identifier
-                FROM __CLICKHOUSE_DATABASE__.user_study
-                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-            )
+        WHERE cancer_study_identifier IN (
+            SELECT cancer_study_identifier
+            FROM __CLICKHOUSE_DATABASE__.user_study
+            WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
         )
     )
 TO __POLICY_TARGET__;
@@ -765,21 +705,17 @@ USING cancer_study_identifier IN (
     )
 TO __POLICY_TARGET__;
 
--- sample_profile: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_id -> cancer_study
+-- sample_profile: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_sample_profile
 ON __CLICKHOUSE_DATABASE__.sample_profile
 AS PERMISSIVE FOR SELECT
 USING genetic_profile_id IN (
         SELECT genetic_profile_id
         FROM __CLICKHOUSE_DATABASE__.genetic_profile
-        WHERE cancer_study_id IN (
-            SELECT cancer_study_id
-            FROM __CLICKHOUSE_DATABASE__.cancer_study
-            WHERE cancer_study_identifier IN (
-                SELECT cancer_study_identifier
-                FROM __CLICKHOUSE_DATABASE__.user_study
-                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-            )
+        WHERE cancer_study_identifier IN (
+            SELECT cancer_study_identifier
+            FROM __CLICKHOUSE_DATABASE__.user_study
+            WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
         )
     )
 TO __POLICY_TARGET__;
@@ -795,21 +731,17 @@ USING cancer_study_identifier IN (
     )
 TO __POLICY_TARGET__;
 
--- structural_variant: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_id -> cancer_study
+-- structural_variant: genetic_profile_id -> genetic_profile.genetic_profile_id | cancer_study_identifier
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_study_structural_variant
 ON __CLICKHOUSE_DATABASE__.structural_variant
 AS PERMISSIVE FOR SELECT
 USING genetic_profile_id IN (
         SELECT genetic_profile_id
         FROM __CLICKHOUSE_DATABASE__.genetic_profile
-        WHERE cancer_study_id IN (
-            SELECT cancer_study_id
-            FROM __CLICKHOUSE_DATABASE__.cancer_study
-            WHERE cancer_study_identifier IN (
-                SELECT cancer_study_identifier
-                FROM __CLICKHOUSE_DATABASE__.user_study
-                WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
-            )
+        WHERE cancer_study_identifier IN (
+            SELECT cancer_study_identifier
+            FROM __CLICKHOUSE_DATABASE__.user_study
+            WHERE (email = '' OR email = lowerUTF8(getSettingOrDefault('SQL_cbio_user', ''))) AND valid_until > now64(3)
         )
     )
 TO __POLICY_TARGET__;

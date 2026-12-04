@@ -1390,8 +1390,7 @@ def _study_guide_text(study_id: str) -> str:
                         gp.datatype,
                         gp.name
                     FROM genetic_profile gp
-                    JOIN cancer_study cs ON gp.cancer_study_id = cs.cancer_study_id
-                    WHERE cs.cancer_study_identifier = '{study_id}'
+                    WHERE gp.cancer_study_identifier = '{study_id}'
                 """,
                 query_label="study_guide.profiles",
             )
