@@ -326,6 +326,11 @@ WHERE cancer_study_identifier = '<study_a>'
 
 Run it once. If it returns 0, apply `cbioportal://common-pitfalls#23` instead of rewriting the join.
 
+Reporting the overlap:
+
+- Give the shared count against **both** studies' totals (e.g. "19 of 305 patients in A, 19 of 377 in B"). Call B a superset, re-release, or "includes A" only when the shared count equals A's total. Otherwise, recommending B in place of A drops A's other patients.
+- Shared patients and shared samples differ: the same patient can have a different sample in each study. To deduplicate patients, use the `patient_stable_id` match and list those ids. Do not swap in the shorter list of identical `sample_stable_id`s.
+
 ## Best Practices
 
 1. **Always specify study identifier** - Never query across all studies unless intended
