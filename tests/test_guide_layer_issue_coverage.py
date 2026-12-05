@@ -59,8 +59,8 @@ def test_existing_guides_cover_open_issue_patterns():
 
     assert "Promoter and Non-Coding Mutation Questions" in mutation
     assert "C228T" in mutation
-    assert "all mutations in the gene" in mutation
-    assert "Do not report all `TERT` mutation records as promoter mutations" in mutation
+    assert "Never report every mutation in the gene" in mutation
+    assert "mutation_variant = 'Promoter'" in mutation
 
     assert "Clinical Actionability and OncoKB" in faq
     assert "polygenic risk scores" in faq

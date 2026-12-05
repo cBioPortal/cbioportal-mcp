@@ -77,7 +77,10 @@ ALTER TABLE genomic_event_derived MODIFY COLUMN cna_alteration
   COMMENT 'Copy number alteration: only 2 = amplification (AMP) and -2 = deep deletion (HOMDEL) are stored. Shallow deletion (-1), diploid (0) and gain (1) are not in this table; query genetic_alteration_derived WHERE profile_type = ''gistic'' (alteration_value is a String, e.g. ''-1''). NULL for non-CNA events.';
 
 ALTER TABLE genomic_event_derived MODIFY COLUMN mutation_variant
-  COMMENT 'Protein change notation (e.g., p.V600E, p.R175H). Use for specific variant queries. "NA" for non-mutation events.';
+  COMMENT 'Protein change without the "p." prefix (e.g., V600E, R175H). Use for specific variant queries. "Promoter" marks a non-coding promoter call (mutation_type = ''5''''Flank''), e.g. TERT C228T/C250T. "NA" on CNA and SV rows, which are not mutations.';
+
+ALTER TABLE genomic_event_derived MODIFY COLUMN mutation_type
+  COMMENT 'Variant classification (e.g., Missense_Mutation, Nonsense_Mutation, Frame_Shift_Del). "5''Flank" is a non-coding promoter call (mutation_variant = ''Promoter''). "NA" on CNA and SV rows, which are not mutations: filter variant_type = ''mutation'' instead of filtering on "NA".';
 
 -- ============================================================================
 -- cancer_study table
