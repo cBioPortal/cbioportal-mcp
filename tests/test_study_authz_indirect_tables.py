@@ -7,6 +7,7 @@ No shared server or CLICKHOUSE_* credentials are used; all emails are fakes.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ import uuid
 from datetime import datetime, timezone
 
 import pytest
+from clickhouse_container import ContainerStartError, clickhouse_container
 
 from cbioportal_mcp.study_authz import sqlgen
 from cbioportal_mcp.study_authz.catalog import STUDY_SCOPED_TABLE_PATHS, AllOf, Via
@@ -176,34 +178,11 @@ def server():
             pytest.fail("Docker is required when CI is truthy")
         pytest.skip("Docker is not available")
     name = f"study-authz-indirect-{uuid.uuid4().hex[:8]}"
-    try:
-        run = subprocess.run(
-            [
-                "docker",
-                "run",
-                "-d",
-                "--rm",
-                "--name",
-                name,
-                "-p",
-                "127.0.0.1::8123",
-                "-e",
-                "CLICKHOUSE_USER=admin",
-                "-e",
-                "CLICKHOUSE_PASSWORD=admin",
-                "-e",
-                "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1",
-                IMAGE,
-            ],
-            capture_output=True,
-            text=True,
-        )
-        if run.returncode:
-            pytest.fail(f"could not start {IMAGE}: {run.stderr.strip()[:1000]}")
-        port_line = subprocess.run(
-            ["docker", "port", name, "8123/tcp"], capture_output=True, text=True, check=True
-        ).stdout.splitlines()[0]
-        port = int(port_line.rsplit(":", 1)[1])
+    with contextlib.ExitStack() as stack:
+        try:
+            port = stack.enter_context(clickhouse_container(name, IMAGE))
+        except ContainerStartError as e:
+            pytest.fail(str(e))
         deadline = time.monotonic() + 90
         while True:
             try:
@@ -248,8 +227,6 @@ def server():
         srv.admin.command(f"SYSTEM STOP VIEW {DB}.user_study")
         srv.admin.command(f"SYSTEM WAIT VIEW {DB}.user_study")
         yield srv
-    finally:
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 
 
 def _entity_id(entity: str, sid: int) -> int:

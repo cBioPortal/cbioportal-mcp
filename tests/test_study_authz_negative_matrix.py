@@ -31,6 +31,7 @@ on any table with a row policy.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
@@ -45,6 +46,7 @@ from datetime import datetime, timezone
 
 import pytest
 import test_study_authz_indirect_tables as indirect
+from clickhouse_container import ContainerStartError, clickhouse_container
 
 from cbioportal_mcp.study_authz import sqlgen
 
@@ -183,19 +185,11 @@ def clickhouse():
     import clickhouse_connect
 
     name = f"study-authz-matrix-{uuid.uuid4().hex[:8]}"
-    try:
-        run = subprocess.run(
-            ["docker", "run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::8123",
-             "-e", "CLICKHOUSE_USER=admin", "-e", "CLICKHOUSE_PASSWORD=admin",
-             "-e", "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1", IMAGE],
-            capture_output=True, text=True,
-        )  # fmt: skip
-        if run.returncode:
-            pytest.fail(f"could not start {IMAGE}: {run.stderr.strip()[:1000]}")
-        port_line = subprocess.run(
-            ["docker", "port", name, "8123/tcp"], capture_output=True, text=True, check=True
-        ).stdout.splitlines()[0]
-        port = int(port_line.rsplit(":", 1)[1])
+    with contextlib.ExitStack() as stack:
+        try:
+            port = stack.enter_context(clickhouse_container(name, IMAGE))
+        except ContainerStartError as e:
+            pytest.fail(str(e))
         _wait_http(f"http://127.0.0.1:{port}/ping", time.monotonic() + 90)
         admin = clickhouse_connect.get_client(
             host="127.0.0.1", port=port, username="admin", password="admin"
@@ -218,8 +212,6 @@ def clickhouse():
         admin.command(f"SYSTEM STOP VIEW {DB}.user_study")
         admin.command(f"SYSTEM WAIT VIEW {DB}.user_study")
         yield {"port": port, "admin": admin, "name": name}
-    finally:
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 
 
 def _load_fixture(admin) -> None:
