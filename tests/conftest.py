@@ -46,3 +46,23 @@ def _fresh_study_availability():
     availability.complete("checks_pending")
     yield
     availability.complete("checks_pending")
+
+
+def _reap_test_containers(*, include_own: bool) -> None:
+    import shutil
+
+    if not shutil.which("docker"):
+        return
+    from clickhouse_container import reap_orphans
+
+    removed = reap_orphans(include_own=include_own)
+    if removed:
+        print(f"\nremoved leftover test containers: {', '.join(removed)}")
+
+
+def pytest_sessionstart(session):
+    _reap_test_containers(include_own=False)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    _reap_test_containers(include_own=True)

@@ -13,6 +13,7 @@ example.org fakes.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -25,6 +26,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from clickhouse_container import ContainerStartError, clickhouse_container
 
 from cbioportal_mcp.study_authz import sqlgen
 from cbioportal_mcp.study_authz.catalog import ROW_POLICY_ROLE
@@ -114,34 +116,11 @@ class Server:
 @pytest.fixture(scope="module")
 def server():
     name = f"study-authz-{uuid.uuid4().hex[:8]}"
-    run = subprocess.run(
-        [
-            "docker",
-            "run",
-            "-d",
-            "--rm",
-            "--name",
-            name,
-            "-p",
-            "127.0.0.1::8123",
-            "-e",
-            "CLICKHOUSE_USER=admin",
-            "-e",
-            "CLICKHOUSE_PASSWORD=admin",
-            "-e",
-            "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1",
-            IMAGE,
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if run.returncode:
-        pytest.skip(f"could not start {IMAGE}: {run.stderr.strip()[:200]}")
-    try:
-        port_line = subprocess.run(
-            ["docker", "port", name, "8123/tcp"], capture_output=True, text=True, check=True
-        ).stdout.splitlines()[0]
-        port = int(port_line.rsplit(":", 1)[1])
+    with contextlib.ExitStack() as stack:
+        try:
+            port = stack.enter_context(clickhouse_container(name, IMAGE))
+        except ContainerStartError as e:
+            pytest.skip(str(e)[:200])
         deadline = time.time() + 90
         while True:
             try:
@@ -165,8 +144,6 @@ def server():
         _refresh(srv.admin)
         _create_users(srv.admin)
         yield srv
-    finally:
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 
 
 def _refresh(admin, db: str = DB) -> None:
