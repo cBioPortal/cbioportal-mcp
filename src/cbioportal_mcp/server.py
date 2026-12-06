@@ -1411,12 +1411,15 @@ def _study_guide_text(study_id: str) -> str:
                 executor,
                 run_select_query,
                 f"""
-                    SELECT DISTINCT attribute_name, COUNT(DISTINCT sample_unique_id) as coverage
+                    SELECT
+                        attribute_name,
+                        any(type) AS level,
+                        if(level = 'patient', uniqExact(patient_unique_id), uniqExact(sample_unique_id)) AS coverage
                     FROM clinical_data_derived
                     WHERE cancer_study_identifier = '{study_id}'
                     GROUP BY attribute_name
-                    ORDER BY coverage DESC
-                    LIMIT 20
+                    ORDER BY coverage DESC, attribute_name
+                    LIMIT 40
                 """,
                 query_label="study_guide.attrs",
             )
@@ -1485,10 +1488,13 @@ def _study_guide_text(study_id: str) -> str:
         attrs = attrs_future.result()
         if attrs:
             guide_sections.append("## Available Clinical Attributes\n")
-            guide_sections.append("| Attribute | Samples with Data |")
-            guide_sections.append("|-----------|------------------|")
+            guide_sections.append("| Attribute | Level | With Data |")
+            guide_sections.append("|-----------|-------|-----------|")
             for a in attrs:
-                guide_sections.append(f"| {a.get('attribute_name', 'Unknown')} | {a.get('coverage', 0):,} |")
+                level = a.get('level') or 'sample'
+                guide_sections.append(
+                    f"| {a.get('attribute_name', 'Unknown')} | {level} | {a.get('coverage', 0):,} {level}s |"
+                )
             guide_sections.append("")
 
         # 6. Top mutated genes (if mutation data exists)
