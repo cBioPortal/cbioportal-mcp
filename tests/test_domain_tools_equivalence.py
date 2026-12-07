@@ -57,10 +57,6 @@ def _client(**kwargs):
 
     # No session: with one, a query that outlives the HTTP timeout keeps the
     # session locked and every later query fails with SESSION_IS_LOCKED.
-    # Keep view creation and reads in the same nullability context. Older
-    # ClickHouse versions can otherwise infer a non-nullable view header for
-    # a LEFT JOIN and return nullable columns when the view is queried.
-    kwargs.setdefault("settings", {"join_use_nulls": 1})
     return clickhouse_connect.get_client(
         dsn=URL, autogenerate_session_id=False, send_receive_timeout=900, **kwargs
     )
