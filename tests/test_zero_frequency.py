@@ -224,7 +224,7 @@ def test_expanded_guide_query_matches_recipe(zero_ch):
         if "WITH cohort AS" in q and "sample_cancer_type AS" in q
     )
     sql = sql.replace("'pan_cancer_tcga'", "'zero_test'")
-    assert _counts(_rows(zero_ch, sql)) == EXPECTED
+    assert _counts(_rows(zero_ch, sql.strip().removesuffix(";"))) == EXPECTED
 
 
 @pytest.mark.parametrize("join_use_nulls", [0, 1])
