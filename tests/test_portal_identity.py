@@ -13,6 +13,7 @@ from cbioportal_mcp.study_authz import request
 PORTAL = "https://portal.example.org"
 ENV_NAMES = [
     "CBIOPORTAL_MCP_PORTAL_URL",
+    "CBIOPORTAL_MCP_PORTAL_API_URL",
     "CBIOPORTAL_MCP_PORTAL_CACHE_SECONDS",
 ]
 
@@ -72,6 +73,17 @@ def test_config_absent_invalid_and_present(monkeypatch):
         PortalConfig.from_env()
     monkeypatch.setenv("CBIOPORTAL_MCP_PORTAL_CACHE_SECONDS", "30")
     assert PortalConfig.from_env() == PortalConfig(base_url=PORTAL, cache_seconds=30.0)
+
+
+def test_api_url_overrides_where_the_portal_is_called(monkeypatch):
+    monkeypatch.setenv("CBIOPORTAL_MCP_PORTAL_API_URL", "http://cbioportal:8080/cbioportal")
+    with pytest.raises(ValueError, match="CBIOPORTAL_MCP_PORTAL_URL"):
+        PortalConfig.from_env()
+    monkeypatch.setenv("CBIOPORTAL_MCP_PORTAL_URL", PORTAL)
+    assert PortalConfig.from_env().base_url == "http://cbioportal:8080/cbioportal"
+    monkeypatch.setenv("CBIOPORTAL_MCP_PORTAL_API_URL", "cbioportal:8080")
+    with pytest.raises(ValueError, match="CBIOPORTAL_MCP_PORTAL_API_URL"):
+        PortalConfig.from_env()
 
 
 @pytest.mark.asyncio

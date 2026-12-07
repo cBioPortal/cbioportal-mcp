@@ -67,6 +67,13 @@ export CLICKHOUSE_MCP_SERVER_TRANSPORT=http # default; or sse
 # rather than a hung request. If mcp_clickhouse is imported before
 # cbioportal_mcp with a different pool size, the server refuses to start.
 # export CBIOPORTAL_MCP_MAX_CONCURRENT_QUERIES=4
+# Optional: the portal users open, with its context path (default:
+# https://www.cbioportal.org). Study links and the prompts point here. Setting
+# it also turns on the portal-token login (see docs/access-control.md).
+# export CBIOPORTAL_MCP_PORTAL_URL=https://<host>/cbioportal
+# Optional: where this server itself calls the portal, when it reaches it at a
+# different (e.g. in-cluster) address (default: CBIOPORTAL_MCP_PORTAL_URL).
+# export CBIOPORTAL_MCP_PORTAL_API_URL=http://cbioportal:8080/cbioportal
 ```
 
 ### Access control

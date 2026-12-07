@@ -93,7 +93,8 @@ export CBIOPORTAL_MCP_AUTH_TEST_USERS=
 export CBIOPORTAL_MCP_STUDY_FILTERING_PUBLIC_DATABASES=''
 
 # Login: the caller's portal token (x-auth-token)
-export CBIOPORTAL_MCP_PORTAL_URL=https://<portal>   # with its context path, if any
+export CBIOPORTAL_MCP_PORTAL_URL=https://<portal>   # the portal users open, with its context path, if any
+# export CBIOPORTAL_MCP_PORTAL_API_URL=http://cbioportal:8080/cbioportal   # if the server reaches it at another address
 # Optional, public studies only: Google OAuth and/or the LibreChat bridge
 # export CBIOPORTAL_MCP_GOOGLE_CLIENT_ID=... CBIOPORTAL_MCP_GOOGLE_CLIENT_SECRET=...
 # export CBIOPORTAL_MCP_GOOGLE_BASE_URL=https://<this-server>
