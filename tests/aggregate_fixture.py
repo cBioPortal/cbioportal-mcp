@@ -368,32 +368,39 @@ def oracle_study_counts(tables) -> dict[tuple, tuple]:
 
 
 def oracle_cancer_type_counts(tables) -> dict[tuple, tuple]:
-    """(preference, cancer_type, gene, alteration_type) -> (altered, profiled), altered > 0.
+    """(preference, cancer_type, gene, alteration_type) -> (altered, profiled).
 
-    Cross-study rules of gene_alteration_frequency_by_cancer_type: every CNA
-    profile (incl. log2), UNCALLED SVs excluded.
+    Include measured groups with zero alterations. Cross-study rules count every
+    CNA profile (incl. log2), and exclude UNCALLED SVs.
     """
     cancer_type = {}
     for row in tables["clinical_data_derived"]:
         if row[3] == "CANCER_TYPE":
             cancer_type[row[1]] = row[4]
+    valid_genes = {row[1] for row in tables["gene"]}
     profiled = _profiled_sets(tables, single_study=False)
     altered, _ = _altered_sets(tables)
     out = {}
     for pref, studies in PREFERENCES.items():
-        buckets = defaultdict(lambda: [set(), set()])
-        for (study, alt, gene), samples in altered.items():
-            if study in studies:
-                for s in samples:
-                    if s in cancer_type:
-                        buckets[(cancer_type[s], gene, alt)][0].add(s)
-        for key, (alt_samples, prof_samples) in buckets.items():
-            ct, gene, alt = key
-            for study in studies:
-                for s in profiled.get((study, profile_type_of(alt), gene), ()):
-                    if cancer_type.get(s) == ct:
-                        prof_samples.add(s)
-            out[(pref, ct, gene, alt)] = (len(alt_samples), len(prof_samples))
+        for alt in [*ALTERATION_PROFILE, "any"]:
+            measured = defaultdict(set)
+            for (study, profile_type, gene), samples in profiled.items():
+                if (
+                    study in studies
+                    and profile_type == profile_type_of(alt)
+                    and gene in valid_genes
+                ):
+                    for sample in samples:
+                        if sample in cancer_type:
+                            measured[(cancer_type[sample], gene)].add(sample)
+            for (ct, gene), prof_samples in measured.items():
+                alt_samples = {
+                    sample
+                    for study in studies
+                    for sample in altered.get((study, alt, gene), ())
+                    if cancer_type.get(sample) == ct
+                }
+                out[(pref, ct, gene, alt)] = (len(alt_samples), len(prof_samples))
     return out
 
 
