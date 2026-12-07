@@ -29,15 +29,13 @@ import pytest
 from cbioportal_mcp.study_authz import sqlgen
 from cbioportal_mcp.study_authz.catalog import ROW_POLICY_ROLE
 from cbioportal_mcp.study_authz.coverage import fetch_and_evaluate
-from cbioportal_mcp.study_authz.groups import grant_key_matches, is_public
+from cbioportal_mcp.study_authz.groups import grant_key_matches, is_public, normalize_authority
 from cbioportal_mcp.study_authz.testdb import Grant, make_test_db
 
 IMAGE = os.getenv("CBIOPORTAL_MCP_STUDY_AUTHZ_IMAGE", "clickhouse/clickhouse-server:25.8")
 DB = "authz_live"
 PUBLIC_GROUP = "PUBLIC"
 PARAMS = sqlgen.Params(database=DB, public_group=PUBLIC_GROUP, app_name="cbioportal")
-FUTURE = datetime(2099, 1, 1, tzinfo=timezone.utc)
-PAST = datetime(2000, 1, 1, tzinfo=timezone.utc)
 
 # study id -> (identifier, groups). Covers the groups rule edge cases.
 STUDIES = {
@@ -51,12 +49,17 @@ STUDIES = {
     8: ("priv_3", "OTHER;GRP1"),  # GRP1 unpacks to priv_1 AND priv_3
     9: ("space_grp", "GRP9; GRP1"),  # ' GRP1' is not GRP1 (no trimming)
 }
-MANUAL = [
-    ("Alice@Example.org", "grp1", FUTURE),  # email lower-cased, key case-insensitive
-    ("alice@example.org", "PRIV_2", FUTURE),  # by study id
-    ("bob@example.org", "GRP1", PAST),  # expired
-    ("carol@example.org", "ALL_TCGA", FUTURE),
-    ("", "GRP2", FUTURE),  # empty email must never become public
+# cBioPortal authorities, normalized like CancerStudyPermissionEvaluator.
+AUTHORITIES = [
+    ("alice@example.org", "cbioportal:GRP1"),  # group -> priv_1 + priv_3, not space_grp
+    ("Alice@Example.org", "ROLE_CBIOPORTAL:priv_2"),  # ROLE_, app and key case, by study id
+    ("bob@example.org", "GRP1"),  # no app prefix: ignored
+    ("bob@example.org", "otherapp:GRP1"),  # another app: ignored
+    ("bob@example.org", "role_cbioportal:GRP1"),  # ROLE_ strip is case-sensitive: ignored
+    ("bob@example.org", "cbioportal:"),  # empty key: ignored
+    ("carol@example.org", "cbioportal:ALL_TCGA"),
+    ("jdoe123", "cbioportal:GRP2"),  # a portal username need not be an email
+    ("", "cbioportal:GRP2"),  # empty email must never become public
 ]
 PUBLIC = {"pub_a", "pub_b"}
 EXPECTED = {
@@ -64,6 +67,7 @@ EXPECTED = {
     "ALICE@EXAMPLE.ORG": PUBLIC | {"priv_1", "priv_2", "priv_3"},
     "bob@example.org": PUBLIC,
     "carol@example.org": PUBLIC | {"brca_tcga"},
+    "jdoe123": PUBLIC | {"priv_2"},
     "nobody@example.org": PUBLIC,
     "": PUBLIC,
     None: PUBLIC,  # setting not sent at all
@@ -157,11 +161,6 @@ def server():
         assert srv.admin.query(probe).result_rows[0][0] == "set"
         _load_fixture(srv.admin)
         sqlgen.apply(srv.admin, PARAMS, log=lambda *_: None)
-        srv.admin.insert(
-            f"{DB}.user_study_manual",
-            [[e, k, v] for e, k, v in MANUAL],
-            column_names=["email", "grant_key", "valid_until"],
-        )
         _refresh(srv.admin)
         _create_users(srv.admin)
         yield srv
@@ -229,7 +228,7 @@ def _load_fixture(admin, db: str = DB) -> None:
     ins(f"{db}.sample_derived", [[i, f"{i}:s"] for i, _ in STUDIES.values()])
     ins(f"{db}.gene", [[7157, "TP53"]])
     ins(f"{db}.users", [["alice@example.org", 1]])
-    ins(f"{db}.authorities", [["alice@example.org", "cbioportal:GRP1"]])
+    ins(f"{db}.authorities", [list(a) for a in AUTHORITIES])
 
 
 def _create_users(admin) -> None:
@@ -265,17 +264,18 @@ def test_user_study_matches_python_rules(server):
         f"SELECT email, cancer_study_identifier, source FROM {DB}.user_study"
     ).result_rows
     expected = {("", i, "public") for i, g in STUDIES.values() if is_public(g, PUBLIC_GROUP)}
-    for email, key, until in MANUAL:
-        if email and until > datetime.now(timezone.utc):
+    for email, authority in AUTHORITIES:
+        key = normalize_authority(authority, PARAMS.app_name)
+        if email and key:
             expected |= {
-                (email.lower(), i, "manual")
+                (email.lower(), i, "authorities")
                 for i, g in STUDIES.values()
                 if grant_key_matches(key, i, g)
             }
     assert set(rows) == expected
 
 
-def test_manual_entries_unpack_to_one_row_per_study(server):
+def test_authorities_unpack_to_one_row_per_study(server):
     """Group and study-id grants become (email, study) rows; nothing else."""
     rows = server.admin.query(
         f"SELECT email, groupArraySorted(10)(cancer_study_identifier) FROM {DB}.user_study "
@@ -283,11 +283,12 @@ def test_manual_entries_unpack_to_one_row_per_study(server):
     ).result_rows
     assert dict(rows) == {
         "": ["pub_a", "pub_b"],  # public group studies (case-insensitive entry match)
-        # 'grp1' (mixed case, group) -> priv_1 + priv_3, not space_grp (' GRP1');
-        # 'PRIV_2' (study id, other case) -> priv_2.
+        # GRP1 (group) -> priv_1 + priv_3, not space_grp (' GRP1');
+        # ROLE_CBIOPORTAL:priv_2 (study id, other case) -> priv_2.
         "alice@example.org": ["priv_1", "priv_2", "priv_3"],
         "carol@example.org": ["brca_tcga"],
-        # bob's grant expired; the '' email manual row is dropped.
+        "jdoe123": ["priv_2"],
+        # bob's authorities all normalize to nothing; the '' email row is dropped.
     }
     columns = server.admin.query(f"DESCRIBE TABLE {DB}.user_study").result_rows
     assert [c[0] for c in columns] == [
@@ -317,7 +318,7 @@ def test_reference_tables_readable(server):
     assert server.studies_seen(f"SELECT hugo_gene_symbol FROM {DB}.gene") == {"TP53"}
 
 
-@pytest.mark.parametrize("table", ["users", "authorities", "user_study_manual", "inner"])
+@pytest.mark.parametrize("table", ["users", "authorities", "inner"])
 def test_restricted_role_cannot_read_denied_objects(server, table):
     if table == "inner":
         # Reading user_study's inner table directly would skip its identity policy.
@@ -477,8 +478,8 @@ def test_expired_rows_grant_nothing_and_stalled_refresh_fails_closed(server):
         admin.insert(
             f"{DB}.user_study",
             [
-                ["erin@example.org", "priv_1", now - timedelta(seconds=1), "manual", now],
-                ["erin@example.org", "not_pub", now + timedelta(seconds=2), "manual", now],
+                ["erin@example.org", "priv_1", now - timedelta(seconds=1), "authorities", now],
+                ["erin@example.org", "not_pub", now + timedelta(seconds=2), "authorities", now],
             ],
             column_names=["email", "cancer_study_identifier", "valid_until", "source", "issued_at"],
         )
@@ -502,11 +503,11 @@ def test_private_rows_capped_by_grace_public_far_future(server):
     until = dict(rows)
     assert until["public"].year == 2299
     limit = datetime.now(timezone.utc) + timedelta(minutes=PARAMS.private_grace_minutes + 1)
-    manual = until["manual"]
-    assert (manual if manual.tzinfo else manual.replace(tzinfo=timezone.utc)) < limit
+    private = until["authorities"]
+    assert (private if private.tzinfo else private.replace(tzinfo=timezone.utc)) < limit
 
 
-def test_reapply_is_idempotent_and_keeps_manual_grants(server):
+def test_reapply_is_idempotent_and_keeps_grants(server):
     sqlgen.apply(server.admin, PARAMS, log=lambda *_: None)
     seen = server.studies_seen(TABLE_QUERIES["cancer_study"], SQL_cbio_user="alice@example.org")
     assert seen == EXPECTED["alice@example.org"]
@@ -531,6 +532,51 @@ def test_coverage_check(server):
     assert fetch_and_evaluate(admin, DB, ROW_POLICY_ROLE).ok
 
 
+def test_study_availability_leaves_out_unavailable_studies(server):
+    """On: studies with a status other than 1 lose public and private rows; off: status unread."""
+    admin, db = server.admin, "authz_availability"
+    _load_fixture(admin, db)
+    try:
+        admin.command(f"ALTER TABLE {db}.cancer_study ADD COLUMN status Nullable(Int64)")
+        # pub_b and priv_3 are being (re)imported; NULL counts as available.
+        admin.command(
+            f"ALTER TABLE {db}.cancer_study UPDATE status = multiIf("
+            "cancer_study_identifier IN ('pub_b', 'priv_3'), 0, "
+            "cancer_study_identifier = 'priv_1', NULL, 1) WHERE 1 SETTINGS mutations_sync = 2"
+        )
+
+        def visible(on: bool) -> dict:
+            params = sqlgen.Params(
+                database=db,
+                public_group=PUBLIC_GROUP,
+                app_name="cbioportal",
+                study_availability=on,
+                policy_target="availability_policy",
+            )
+            sqlgen.apply(admin, params, log=lambda *_: None)
+            rows = admin.query(
+                f"SELECT email, groupArraySorted(10)(cancer_study_identifier) "
+                f"FROM {db}.user_study GROUP BY email"
+            ).result_rows
+            return dict(rows)
+
+        assert visible(True) == {
+            "": ["pub_a"],
+            "alice@example.org": ["priv_1", "priv_2"],
+            "carol@example.org": ["brca_tcga"],
+            "jdoe123": ["priv_2"],
+        }
+        assert visible(False) == {
+            "": ["pub_a", "pub_b"],
+            "alice@example.org": ["priv_1", "priv_2", "priv_3"],
+            "carol@example.org": ["brca_tcga"],
+            "jdoe123": ["priv_2"],
+        }
+    finally:
+        admin.command(f"DROP DATABASE IF EXISTS {db} SYNC")
+        admin.command("DROP ROLE IF EXISTS availability_policy")
+
+
 def test_make_test_db(server):
     admin = server.admin
     source = "authz_source"
@@ -543,13 +589,20 @@ def test_make_test_db(server):
     )
     gated = {"priv_1": "TEAM_A", "priv_2": "TEAM_B", "brca_tcga": "TEAM_A"}
     grants = [
-        Grant("frank@example.org", "TEAM_A", FUTURE),
-        Grant("gina@example.org", "priv_2", FUTURE),
+        Grant("frank@example.org", "TEAM_A"),
+        Grant("gina@example.org", "priv_2"),
     ]
     counts = make_test_db(admin, source, target, gated, ["pub_a"], grants, log=lambda *_: None)
 
     assert counts["cancer_study"] == 4 and counts["patient"] == 4 and counts["gene"] == 1
     assert "users" not in counts and "authorities" not in counts
+    seeded = admin.query(
+        "SELECT email, authority FROM authz_e2e_test.authorities ORDER BY email"
+    ).result_rows
+    assert seeded == [
+        ("frank@example.org", "cbioportal:TEAM_A"),
+        ("gina@example.org", "cbioportal:priv_2"),
+    ]
     groups = dict(
         admin.query(
             "SELECT cancer_study_identifier, `groups` FROM authz_e2e_test.cancer_study"
@@ -624,7 +677,7 @@ def test_user_targeted_policies_direct_grant_is_not_a_bypass(server):
         target_is_user=True,
     )
     gated = {"priv_1": "TEAM_A", "priv_2": "TEAM_B"}
-    grants = [Grant("frank@example.org", "TEAM_A", FUTURE)]
+    grants = [Grant("frank@example.org", "TEAM_A")]
     make_test_db(admin, source, target, gated, ["pub_a"], grants, log=lambda *_: None)
     assert fetch_and_evaluate(admin, "authz_user_target", "llm_user").ok
 
@@ -643,7 +696,7 @@ def test_user_targeted_policies_direct_grant_is_not_a_bypass(server):
     server.http("SET ROLE NONE", "llm_user", session_id="s-llm-fake")
     assert server.studies_seen(q, "llm_user", session_id="s-llm-fake") == {"pub_a"}
     inner = _inner_tables(admin, "authz_user_target")[0]
-    for denied in ["user_study_manual", f"`{inner}`"]:
+    for denied in ["authorities", f"`{inner}`"]:
         assert server.http(f"SELECT count() FROM authz_user_target.{denied}", "llm_user") == "0"
     emails = server.studies_seen(
         "SELECT DISTINCT email FROM authz_user_target.user_study",
@@ -712,7 +765,7 @@ def test_p7_user_tools_and_cache_isolation(server, monkeypatch):
             "alice@example.org",
         ):
             token = identity._CURRENT.set(
-                identity.Decision(identity.Identity("id", email, "oauth"), True, True)
+                identity.Decision(identity.Identity(email, email, "portal", email), True, True)
             )
             try:
                 result = tool("SELECT cancer_study_identifier FROM cancer_study")
@@ -942,17 +995,16 @@ def test_startup_check_missing_policy_on_one_table_refused(server):
     _startup_check(server, "mcp_restricted")
 
 
-def test_startup_check_readable_user_study_manual_refused(server):
+def test_startup_check_readable_authorities_refused(server):
     admin = server.admin
     admin.command(
-        f"CREATE ROW POLICY p6_leak ON {DB}.user_study_manual FOR SELECT USING 1 "
-        f"TO {ROW_POLICY_ROLE}"
+        f"CREATE ROW POLICY p6_leak ON {DB}.authorities FOR SELECT USING 1 TO {ROW_POLICY_ROLE}"
     )
     try:
-        assert server.http(f"SELECT count() FROM {DB}.user_study_manual", "mcp_restricted") != "0"
-        _refused(server, "mcp_restricted", "user_study_manual: denied object has policies")
+        assert server.http(f"SELECT count() FROM {DB}.authorities", "mcp_restricted") != "0"
+        _refused(server, "mcp_restricted", "authorities: denied object has policies")
     finally:
-        admin.command(f"DROP ROW POLICY p6_leak ON {DB}.user_study_manual")
+        admin.command(f"DROP ROW POLICY p6_leak ON {DB}.authorities")
     _startup_check(server, "mcp_restricted")
 
 
@@ -984,11 +1036,11 @@ def test_startup_check_foreign_policy_refused(server):
 
 def test_startup_check_admin_privilege_refused(server):
     admin = server.admin
-    admin.command(f"GRANT INSERT ON {DB}.user_study_manual TO {ROW_POLICY_ROLE}")
+    admin.command(f"GRANT INSERT ON {DB}.authorities TO {ROW_POLICY_ROLE}")
     try:
-        _refused(server, "mcp_restricted", f"user holds INSERT ON {DB}.user_study_manual")
+        _refused(server, "mcp_restricted", f"user holds INSERT ON {DB}.authorities")
     finally:
-        admin.command(f"REVOKE INSERT ON {DB}.user_study_manual FROM {ROW_POLICY_ROLE}")
+        admin.command(f"REVOKE INSERT ON {DB}.authorities FROM {ROW_POLICY_ROLE}")
 
 
 def test_startup_check_user_target_passes(server):
@@ -1456,7 +1508,7 @@ def test_apply_refuses_previous_layout_and_migrate_replaces_it(server):
         policy_target="mig_user",
         target_is_user=True,
     )
-    grants = [Grant("hank@example.org", "TEAM_A", FUTURE)]
+    grants = [Grant("hank@example.org", "TEAM_A")]
     make_test_db(
         admin, source, params, {"priv_1": "TEAM_A"}, ["pub_a"], grants, log=lambda *_: None
     )
@@ -1475,7 +1527,6 @@ def test_apply_refuses_previous_layout_and_migrate_replaces_it(server):
     _restore_previous_layout(admin, params)
     assert _engines(admin, params.database) == {
         "user_study": "MergeTree",
-        "user_study_manual": "MergeTree",
         "user_study_refresh": "MaterializedView",
     }
     report = fetch_and_evaluate(admin, params.database, "mig_user")
@@ -1489,12 +1540,12 @@ def test_apply_refuses_previous_layout_and_migrate_replaces_it(server):
     assert "previous user_study layout" in str(exc.value) and "\n" not in str(exc.value)
     assert _engines(admin, params.database)["user_study"] == "MergeTree"
 
-    # 3. --migrate: drops both, keeps user_study_manual, recreates the view.
+    # 3. --migrate: drops both, keeps authorities, recreates the view.
     sqlgen.apply(admin, params, log=lambda *_: None, migrate=True)
     engines = _engines(admin, params.database)
-    assert engines == {"user_study": "MaterializedView", "user_study_manual": "MergeTree"}
-    manual = admin.query(f"SELECT email FROM {params.database}.user_study_manual").result_rows
-    assert manual == [("hank@example.org",)]
+    assert engines == {"user_study": "MaterializedView"}
+    grants = admin.query(f"SELECT email, authority FROM {params.database}.authorities").result_rows
+    assert grants == [("hank@example.org", "cbioportal:TEAM_A")]
     assert_filtered_and_checked()
     # Re-applying the new layout needs no flag and keeps the view (same uuid).
     inner = _inner_tables(admin, params.database)

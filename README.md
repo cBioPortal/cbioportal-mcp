@@ -67,6 +67,13 @@ export CLICKHOUSE_MCP_SERVER_TRANSPORT=http # default; or sse
 # rather than a hung request. If mcp_clickhouse is imported before
 # cbioportal_mcp with a different pool size, the server refuses to start.
 # export CBIOPORTAL_MCP_MAX_CONCURRENT_QUERIES=4
+# Optional: the portal users open, with its context path (default:
+# https://www.cbioportal.org). Study links and the prompts point here. Setting
+# it also turns on the portal-token login (see docs/access-control.md).
+# export CBIOPORTAL_MCP_PORTAL_URL=https://<host>/cbioportal
+# Optional: where this server itself calls the portal, when it reaches it at a
+# different (e.g. in-cluster) address (default: CBIOPORTAL_MCP_PORTAL_URL).
+# export CBIOPORTAL_MCP_PORTAL_API_URL=http://cbioportal:8080/cbioportal
 ```
 
 ### Access control
@@ -75,7 +82,7 @@ The four `CBIOPORTAL_MCP_*` switches above choose between:
 
 - **off**: no extra checks. Every current deployment runs this way.
 - **public-database check**: refuse to serve study data if the database contains private studies.
-- **study filtering**: each user sees public studies plus those granted to their email, enforced by ClickHouse row policies. Needs login (Google OAuth and/or the LibreChat bridge).
+- **study filtering**: each user sees public studies plus those granted to their portal username (cBioPortal's `authorities`), enforced by ClickHouse row policies. Private studies need the user's cBioPortal data access token (`x-auth-token`); Google OAuth and the LibreChat bridge see public studies only.
 
 They have no defaults over HTTP: a missing or misspelled value refuses startup. If a check fails at startup, the server keeps running but blocks study data; `GET /health` reports `study_data_available` and a `reason`.
 

@@ -16,7 +16,7 @@ from cbioportal_mcp.study_authz import request
 @contextmanager
 def caller(email):
     token = identity._CURRENT.set(
-        identity.Decision(identity.Identity("id", email, "oauth"), True, True)
+        identity.Decision(identity.Identity("id", email, "oauth", email), True, True)
     )
     try:
         yield
@@ -140,12 +140,12 @@ def test_caches_bypassed_and_scope(filtering, monkeypatch):
     seen = []
 
     def query(sql, **kwargs):
-        seen.append((request.email(), sql))
+        seen.append((request.study_user(), sql))
         if "user_study" in sql:
             return []
         if "SELECT 1" in sql:
             return []  # revoked, including a static guide
-        return [{"cancer_study_identifier": request.email(), "name": "test"}]
+        return [{"cancer_study_identifier": request.study_user(), "name": "test"}]
 
     monkeypatch.setattr(server, "run_select_query", query)
     monkeypatch.setattr(server, "_all_studies_query", lambda: pytest.fail("global cache"))
