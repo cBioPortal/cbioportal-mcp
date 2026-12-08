@@ -782,11 +782,14 @@ LIMIT {top_n:UInt32};
 DROP VIEW IF EXISTS cna_panel_gene_coverage;
 
 CREATE VIEW cna_panel_gene_coverage SQL SECURITY INVOKER AS
+-- Explicit aliases: genetic_profile also has cancer_study_identifier, and
+-- in a three-way join ClickHouse otherwise names the outputs
+-- `stgp.cancer_study_identifier` / `stgp.gene_panel_id`.
 SELECT
-    stgp.sample_unique_id,
-    stgp.cancer_study_identifier,
+    stgp.sample_unique_id AS sample_unique_id,
+    stgp.cancer_study_identifier AS cancer_study_identifier,
     gpg.gene AS hugo_gene_symbol,
-    stgp.gene_panel_id
+    stgp.gene_panel_id AS gene_panel_id
 FROM sample_to_gene_panel_derived stgp
 JOIN genetic_profile gprof ON stgp.genetic_profile_id = gprof.stable_id
 JOIN gene_panel_to_gene_derived gpg ON stgp.gene_panel_id = gpg.gene_panel_id
@@ -798,8 +801,8 @@ DROP VIEW IF EXISTS cna_wes_coverage;
 
 CREATE VIEW cna_wes_coverage SQL SECURITY INVOKER AS
 SELECT
-    stgp.sample_unique_id,
-    stgp.cancer_study_identifier
+    stgp.sample_unique_id AS sample_unique_id,
+    stgp.cancer_study_identifier AS cancer_study_identifier
 FROM sample_to_gene_panel_derived stgp
 JOIN genetic_profile gprof ON stgp.genetic_profile_id = gprof.stable_id
 WHERE stgp.alteration_type = 'COPY_NUMBER_ALTERATION'
