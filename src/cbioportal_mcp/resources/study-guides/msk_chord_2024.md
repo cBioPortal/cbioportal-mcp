@@ -149,6 +149,43 @@ ORDER BY treatment_type, patients DESC;
 - Treatment timing (start_date, stop_date) is in days from diagnosis
 - **Cannot calculate percentages**: We can't distinguish "not collected" from "not received"
 
+### Progression Events Are Dated, Repeated Readings
+
+The NLP progression data is not one flag per patient. It is a series of dated radiology readings: `clinical_event_data_derived` rows with `event_type = 'Diagnosis'`, `key = 'PROGRESSION'`, `value` = `Y` / `N` / `Indeterminate`, and `start_date` in days from diagnosis (the same clock as treatment `start_date`). There are 398,874 readings for 24,370 patients, about 16 per patient. Every reading has a date.
+
+- Do not collapse them to one value per patient with `any()` / `anyLast()` / `argMin`: that picks an arbitrary or pre-treatment reading.
+- For a progression-free-survival proxy after a treatment, use the **first `Y` reading on or after the patient's first start of that treatment**. Patients without one are censored at last follow-up. Say it is a radiology-NLP proxy, not RECIST PFS.
+- Return the per-patient times and event flags, and hand the Kaplan-Meier median and any comparison to cBioPortal or R/Python (`cbioportal://statistical-tests-guide`). Never report a median of raw times.
+
+```sql
+-- NSCLC patients on pembrolizumab: days from first dose to first progression reading after it
+WITH tx AS (
+    SELECT patient_unique_id, min(start_date) AS tx_start
+    FROM treatment_event_agents
+    WHERE cancer_study_identifier = 'msk_chord_2024' AND agent = 'PEMBROLIZUMAB'
+      AND patient_unique_id IN (
+          SELECT patient_unique_id FROM clinical_data_derived
+          WHERE cancer_study_identifier = 'msk_chord_2024'
+            AND attribute_name = 'CANCER_TYPE' AND attribute_value = 'Non-Small Cell Lung Cancer')
+    GROUP BY patient_unique_id
+),
+prog AS (
+    SELECT patient_unique_id, start_date, 1 AS is_y  -- 0 on unmatched LEFT JOIN rows
+    FROM clinical_event_data_derived
+    WHERE cancer_study_identifier = 'msk_chord_2024'
+      AND event_type = 'Diagnosis' AND key = 'PROGRESSION' AND value = 'Y'
+)
+SELECT tx.patient_unique_id,
+       tx.tx_start,
+       countIf(prog.is_y = 1 AND prog.start_date >= tx.tx_start) > 0 AS progressed,
+       if(progressed, minIf(prog.start_date, prog.is_y = 1 AND prog.start_date >= tx.tx_start) - tx.tx_start, NULL) AS days_to_progression
+FROM tx LEFT JOIN prog USING (patient_unique_id)
+GROUP BY tx.patient_unique_id, tx.tx_start;
+-- 1,569 patients; 1,266 have a Y reading after their first pembrolizumab start
+```
+
+For patients with `progressed = 0`, take the censoring time from the last progression reading or last treatment event after `tx_start`.
+
 ### Treatment Query Patterns for MSK-CHORD
 
 **For broad questions** ("What treatments did patients receive?"):
