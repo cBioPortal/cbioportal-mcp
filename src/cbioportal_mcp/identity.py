@@ -192,7 +192,9 @@ class CombinedAuth:
             and (has_login or (self.google is None and not checked))
         )
         identity = identities[-1] if allowed and full_valid and identities else None
-        logger.info(
+        # Every request is decided here; only refusals are worth a line by default.
+        logger.log(
+            logging.DEBUG if allowed else logging.INFO,
             "auth decision allowed=%s checked=%s route=%s",
             allowed,
             checked,

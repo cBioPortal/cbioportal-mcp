@@ -67,6 +67,11 @@ export CLICKHOUSE_MCP_SERVER_TRANSPORT=http # default; or sse
 # rather than a hung request. If mcp_clickhouse is imported before
 # cbioportal_mcp with a different pool size, the server refuses to start.
 # export CBIOPORTAL_MCP_MAX_CONCURRENT_QUERIES=4
+# Optional: log format. Over http/sse with stdout not a terminal (containers),
+# logs are one JSON object per line on stdout, with the level in `level`, so
+# collectors such as Datadog read it and keep tracebacks in one record.
+# Otherwise they are text on stderr (stdio needs stdout for the protocol).
+# export CBIOPORTAL_MCP_LOG_FORMAT=json   # or text
 ```
 
 ### Access control

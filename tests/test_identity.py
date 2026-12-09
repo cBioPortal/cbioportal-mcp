@@ -252,7 +252,7 @@ async def test_spoofed_or_duplicate_tester_email_only_adds_checks(monkeypatch):
 @pytest.mark.asyncio
 async def test_decision_logs_have_no_personal_data_or_secrets(caplog):
     pin()
-    with caplog.at_level(logging.INFO, logger="cbioportal_mcp.identity"):
+    with caplog.at_level(logging.DEBUG, logger="cbioportal_mcp.identity"):
         await CombinedAuth(google(token())).decide(Headers(bridge()))
         await CombinedAuth().decide(Headers(bridge(**{"x-user-email-verified": "false"})))
         provider = google()
