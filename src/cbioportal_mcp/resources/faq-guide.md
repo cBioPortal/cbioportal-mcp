@@ -60,6 +60,14 @@ cBioPortal generally does not store:
 
 However, this deployment may contain links to external viewers or portals through `resource_*` tables. For imaging, H&E or pathology slides, Minerva, HTAN, or viewer questions, read `cbioportal://external-resources-guide` and check those tables before saying the data is absent.
 
+## Single-Cell Data and Cell Explorer
+
+cBioPortal's single-cell RNA-seq data is not in this database. It lives in **Cell Explorer** (https://cell-explorer.cbioportal.org), a separate cBioPortal app for browsing single-cell datasets (for example MSK SPECTRUM ovarian, HTAN CHOP pediatric, HTAN breast and colorectal atlases), with cell-type annotations and per-cell views such as UMAP embeddings. When a user asks about Cell Explorer, single-cell data, cell types or UMAPs:
+
+- Say that Cell Explorer exists and link it. Don't say you don't recognize it.
+- If a Cell Explorer tool is connected, use it to list or search datasets. Otherwise say you can't query its contents from here, and point the user to the site.
+- In this database, single-cell results appear only as derived study-level data, e.g. cell-type fractions as generic assay profiles (`msk_spectrum_tme_2022`) or a `UMAP_CLUSTER` clinical attribute. Report those as what they are, not as the single-cell data itself.
+
 ## What the MCP Agent Can and Cannot Produce
 
 The MCP agent can:
