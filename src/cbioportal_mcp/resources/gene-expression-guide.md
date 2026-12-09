@@ -37,6 +37,8 @@ Common values across the public portal:
 | miRNA | `mirna`, `mirna_median_Zscores` |
 | Protein | `protein_quantification`, `protein_level`, `RPPA` |
 
+**Pick exactly one `profile_type`.** A study usually has several profiles of the same gene (e.g. `rna_seq_v2_mrna_median_Zscores` and `rna_seq_v2_mrna_median_all_sample_Zscores`), each with one row per sample. A filter like `profile_type LIKE '%Zscores%'` matches all of them, so `count()` counts each sample once per profile and a threshold such as `z > 2` mixes different references. Filter with `profile_type = '<one profile>'` and count `uniqExact(sample_unique_id)`. For "how often is X high", prefer the `_all_sample_Zscores` profile when it exists and name the profile and threshold in the answer. Example, PRAME in `sarc_tcga_pan_can_atlas_2018`: `LIKE '%Zscores%'` gives 29 of 506 rows; the correct count is 13 of 253 samples (5.1%) with `rna_seq_v2_mrna_median_all_sample_Zscores > 2`.
+
 **Z-score vs raw choice.** When the user asks "is X correlated with Y", either works for Spearman (rank-based) — Pearson would care. Default to the non-Z-score variant if both exist, and call out which one in the response.
 
 ## Canonical recipe — Spearman correlation between two genes
