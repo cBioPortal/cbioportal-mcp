@@ -15,12 +15,15 @@ def fresh(monkeypatch):
     saved_handlers, saved_level = list(root.handlers), root.level
     router = logging.getLogger("mcp.server.streamable_http")
     saved_filters = list(router.filters)
+    fastmcp_logger = logging.getLogger("fastmcp")
+    saved_fastmcp = (list(fastmcp_logger.handlers), fastmcp_logger.propagate)
     monkeypatch.setattr(logs, "_CONFIGURED", False)
     monkeypatch.delenv(logs.LOG_FORMAT_ENV, raising=False)
     yield
     root.handlers[:] = saved_handlers
     root.setLevel(saved_level)
     router.filters[:] = saved_filters
+    fastmcp_logger.handlers[:], fastmcp_logger.propagate = saved_fastmcp
 
 
 def _capture(monkeypatch, transport, *, tty=False):
@@ -108,3 +111,23 @@ def test_a_client_disconnect_is_a_one_line_warning(fresh, monkeypatch):
     assert "client closed the stream" in disconnect["message"]
     assert "error" not in disconnect
     assert real["level"] == "ERROR" and real["error"]["kind"] == "RuntimeError"
+
+
+def test_fastmcp_records_join_the_json_stream(fresh, monkeypatch):
+    import fastmcp  # noqa: F401 - installs FastMCP's rich stderr handler
+
+    out, err = _capture(monkeypatch, "http")
+    logging.getLogger("fastmcp.server.auth.oauth_proxy").info("Issued new FastMCP tokens")
+    (line,) = out.getvalue().splitlines()
+    record = json.loads(line)
+    assert record["logger"]["name"] == "fastmcp.server.auth.oauth_proxy"
+    assert record["message"] == "Issued new FastMCP tokens"
+    assert err.getvalue() == ""
+
+
+def test_fastmcp_keeps_its_own_handler_in_text_mode(fresh, monkeypatch):
+    import fastmcp  # noqa: F401
+
+    before = list(logging.getLogger("fastmcp").handlers)
+    _capture(monkeypatch, "stdio")
+    assert logging.getLogger("fastmcp").handlers == before
