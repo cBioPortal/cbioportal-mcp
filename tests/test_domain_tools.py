@@ -417,3 +417,18 @@ def test_legacy_format_returns_the_same_numbers_as_dicts(db, monkeypatch):
     assert {k: v for k, v in compact.items() if k not in ("columns", "rows")} == {
         k: v for k, v in legacy.items() if k != "rows"
     }
+
+
+def test_cancer_type_oracle_includes_profiled_groups_without_events():
+    import aggregate_fixture as fx
+
+    tables = fx.generate()
+    tables["genomic_event_derived"] = []
+    # Catalog validity is independent of broad WES coverage.
+    tables["gene"] = [r for r in tables["gene"] if r[1] != "C1orf112"]
+    counts = fx.oracle_cancer_type_counts(tables)
+    qualifying = {key: value for key, value in counts.items() if value[1] >= 50}
+    assert qualifying
+    assert {key[3] for key in qualifying} == set(fx.ALTERATION_PROFILE) | {"any"}
+    assert all(a == 0 for a, p in qualifying.values())
+    assert all(key[2] != "C1orf112" for key in counts)

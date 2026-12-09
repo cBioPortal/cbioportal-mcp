@@ -339,6 +339,10 @@ def build_frequency_by_cancer_type_live_sql(genes, alteration_type, preference, 
     types = _sql_list(_PROFILE_TYPES["any"])
     return f"""
         WITH
+        valid_genes AS (
+            SELECT DISTINCT hugo_gene_symbol FROM gene
+            WHERE hugo_gene_symbol IN {g}
+        ),
         cohort AS (
             SELECT cancer_study_identifier
             FROM cancer_study_query_preferences
@@ -356,7 +360,7 @@ def build_frequency_by_cancer_type_live_sql(genes, alteration_type, preference, 
             FROM genomic_event_derived ged
             JOIN cohort c USING (cancer_study_identifier)
             JOIN sample_cancer_type sct USING (sample_unique_id)
-            WHERE ged.hugo_gene_symbol IN {g}
+            WHERE ged.hugo_gene_symbol IN (SELECT hugo_gene_symbol FROM valid_genes)
               AND ged.off_panel = 0
               AND {_EVENT_FILTERS['any']}
             GROUP BY sct.cancer_type, ged.hugo_gene_symbol
@@ -367,14 +371,13 @@ def build_frequency_by_cancer_type_live_sql(genes, alteration_type, preference, 
                    ge.gene AS hugo_gene_symbol
             FROM sample_to_gene_panel_derived stgp
             JOIN gene_panel_to_gene_derived ge ON stgp.gene_panel_id = ge.gene_panel_id
-            WHERE ge.gene IN {g}
+            WHERE ge.gene IN (SELECT hugo_gene_symbol FROM valid_genes)
               AND stgp.gene_panel_id != 'WES'
               AND stgp.alteration_type IN {types}
             UNION ALL
             SELECT w.sample_unique_id, w.cancer_study_identifier, x.hugo_gene_symbol
             FROM sample_to_gene_panel_derived w
-            CROSS JOIN (SELECT arrayJoin([{", ".join(_sql_str(v) for v in genes)}])
-                        AS hugo_gene_symbol) x
+            CROSS JOIN valid_genes x
             WHERE w.gene_panel_id = 'WES'
               AND w.alteration_type IN {types}
         ),
@@ -386,10 +389,12 @@ def build_frequency_by_cancer_type_live_sql(genes, alteration_type, preference, 
             JOIN sample_cancer_type sct USING (sample_unique_id)
             GROUP BY sct.cancer_type, p.hugo_gene_symbol
         )
-        SELECT a.cancer_type AS cancer_type, a.hugo_gene_symbol AS hugo_gene_symbol,
-               a.altered_samples AS altered_samples, p.profiled_samples AS profiled_samples
-        FROM altered a
-        JOIN profiled p ON a.cancer_type = p.cancer_type AND a.hugo_gene_symbol = p.hugo_gene_symbol
+        SELECT p.cancer_type AS cancer_type, p.hugo_gene_symbol AS hugo_gene_symbol,
+               coalesce(a.altered_samples, 0) AS altered_samples,
+               p.profiled_samples AS profiled_samples
+        FROM profiled p
+        LEFT JOIN altered a ON a.cancer_type = p.cancer_type
+            AND a.hugo_gene_symbol = p.hugo_gene_symbol
         WHERE p.profiled_samples >= {MIN_PROFILED_SAMPLES}
         {order_limit}
     """
@@ -587,6 +592,7 @@ def get_top_altered_genes(
     cancer_study_query_preferences cohort (default pan_cancer_tcga).
 
     Cancer types need >= 50 profiled samples (same rule as the recipe views).
+    Include qualifying types with zero alterations; unknown genes return no rows.
     Rows sorted by frequency_pct desc: cancer_type, altered_samples,
     profiled_samples, frequency_pct. CNA denominators here count every
     copy-number profile (incl. log2), as gene_alteration_frequency_by_cancer_type,

@@ -320,17 +320,19 @@ profiled AS (
     JOIN sample_cancer_type sct USING (sample_unique_id)
     GROUP BY sct.cancer_type
 )
-SELECT a.cancer_type,
-       a.altered_samples,
+SELECT p.cancer_type,
+       coalesce(a.altered_samples, 0) AS altered_samples,
        p.profiled_samples,
-       ROUND(a.altered_samples * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct
-FROM altered a
-JOIN profiled p USING (cancer_type)
+       ROUND(coalesce(a.altered_samples, 0) * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct
+FROM profiled p
+LEFT JOIN altered a USING (cancer_type)
 WHERE p.profiled_samples >= 50  -- suppress tiny cancer types
+  AND 'TP53' IN (SELECT hugo_gene_symbol FROM gene)  -- same target gene
 ORDER BY frequency_pct DESC;
 ```
 
 ### Why this works
+- **Measured zeroes stay in the answer.** Start from the profiled groups and left-join altered counts. A qualifying group with no called alterations has frequency 0%, not missing data. The gene-catalog guard prevents a nonexistent gene from acquiring a WES denominator. Do not lower the minimum sample count to include tiny subgroups.
 - **`cancer_study_query_preferences` enforces a non-overlapping cohort.** Every shipped preference resolves to studies with no shared samples, so `COUNT(DISTINCT sample_unique_id)` doesn't double-count.
 - **`CANCER_TYPE` from `clinical_data_derived`, not `type_of_cancer_id` from `cancer_study`.** Multi-cancer-type studies (MSK-CHORD, MSK-IMPACT-50k, GENIE) carry `cancer_study.type_of_cancer_id = 'mixed'`; the per-sample diagnosis lives in the clinical data. Using the clinical attribute also works uniformly for single-cancer-type studies in the same cohort.
 - **WES-aware profiled denominator.** Samples on a named panel are profiled for the genes listed in `gene_panel_to_gene_derived`; WES samples are profiled for *every* gene (and `mutation_panel_gene_coverage` leaves them out so `mutation_wes_coverage` carries them). The older recipe that used only the named-panel gene lists silently dropped WES rows — producing >100% frequencies wherever WES studies contributed altered samples but no profiled samples. The two views in `sql/4-mutation-frequency-views.sql` (`mutation_panel_gene_coverage` and `mutation_wes_coverage`) encapsulate this split so every gene-frequency query gets the WES branch for free via the `UNION ALL` above.
