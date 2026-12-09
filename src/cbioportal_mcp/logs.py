@@ -94,6 +94,12 @@ def configure(transport: str | None = None) -> None:
         if use_json(transport):
             handler = logging.StreamHandler(sys.stdout)
             handler.setFormatter(JsonFormatter())
+            # FastMCP logs through its own rich handler on stderr and stops
+            # propagation; send its records to the JSON handler instead.
+            fastmcp_logger = logging.getLogger("fastmcp")
+            for existing in list(fastmcp_logger.handlers):
+                fastmcp_logger.removeHandler(existing)
+            fastmcp_logger.propagate = True
         else:
             handler = logging.StreamHandler(sys.stderr)
             handler.setFormatter(logging.Formatter(TEXT_FORMAT))

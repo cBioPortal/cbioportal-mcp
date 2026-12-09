@@ -35,4 +35,6 @@ ENV CLICKHOUSE_HOST=localhost \
 # Expose port (optional — based on what the MCP server binds to; change if needed)
 EXPOSE 8000
 
-CMD ["uv", "run", "cbioportal-mcp"]
+# The image was synced at build time; --no-sync skips re-installing the
+# project on every start (and its build output on stderr).
+CMD ["uv", "run", "--no-sync", "cbioportal-mcp"]
