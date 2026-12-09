@@ -41,6 +41,7 @@ from fastmcp import FastMCP  # noqa: E402
 from starlette.responses import JSONResponse  # noqa: E402
 
 from cbioportal_mcp import (  # noqa: E402
+    logs,  # noqa: E402
     query_errors,  # noqa: E402 (after LLMObs.enable)
     redaction,  # noqa: E402
     result_format,  # noqa: E402 (after LLMObs.enable)
@@ -366,11 +367,7 @@ def _validate_db_permissions(config):
 
 @asynccontextmanager
 async def _startup_lifespan(server):
-    logging.basicConfig(level=logging.INFO)
-    # httpx logs full request URLs at INFO, and the OAuth token checks put the
-    # caller's access token in the query string.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    logs.configure()
     _validate_server_startup(server.startup_transport)
     # Filtering-on study lists are request scoped; never preload them anonymously.
     if (
@@ -511,15 +508,9 @@ def enforce_study_policy_coverage(database: str) -> None:
 
 def main():
     """Main entry point for the server."""
-    logging.basicConfig(level=logging.INFO)
-    # httpx logs full request URLs at INFO, and the OAuth token checks put the
-    # caller's access token in the query string.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("httpcore").setLevel(logging.WARNING)
-    logger.info("🚀 Starting cBioPortal MCP Server with FastMCP...")
-
-    # Get config
     config = get_mcp_config()
+    logs.configure(config.mcp_server_transport)
+    logger.info("🚀 Starting cBioPortal MCP Server with FastMCP...")
 
     # The lifespan starts the preload only after all startup checks.
     mcp.preload_studies = True
@@ -553,11 +544,20 @@ def main():
             # downgrade https → http and strict clients (e.g. Claude
             # Desktop) refuse to follow. Opt-in via env so direct
             # deployments aren't asked to trust spoofed headers.
+            uvicorn_config = {}
             if config.mcp_forwarded_allow_ips:
-                run_kwargs["uvicorn_config"] = {
-                    "proxy_headers": True,
-                    "forwarded_allow_ips": config.mcp_forwarded_allow_ips,
-                }
+                uvicorn_config.update(
+                    proxy_headers=True, forwarded_allow_ips=config.mcp_forwarded_allow_ips
+                )
+            if logs.use_json(transport):
+                # uvicorn's own log config writes text to stderr; without it,
+                # its records propagate to the root JSON handler.
+                uvicorn_config["log_config"] = None
+            if uvicorn_config:
+                run_kwargs["uvicorn_config"] = uvicorn_config
+            if logs.use_json(transport):
+                # The banner is decorative text on stderr, which collectors read as an error.
+                run_kwargs["show_banner"] = False
             mcp.run(**run_kwargs)
         else:
             # For stdio transport, no host or port is needed
