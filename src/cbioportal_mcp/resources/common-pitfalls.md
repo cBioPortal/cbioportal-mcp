@@ -650,7 +650,7 @@ For an unusual-looking variant the user may have typed deliberately:
 
 **Synonymous-variant filter.** Most cBioPortal studies drop `Silent` calls during the MAF/import pipeline because they're not biologically interesting and not annotated. A literal query for a synonymous variant (e.g. BRAF V600V) will return 0 rows from almost every study — the correct answer is *"filtered out of the dataset"*, not *"does not exist"*.
 
-**Promoter mutations.** TERT promoter variants (C228T, C250T) are *not* missense — they sit upstream of the coding sequence. Don't search for them with a missense filter, and don't count all `TERT` mutations as promoter mutations. First inspect the study's promoter profiles and available columns. See `mutation-frequency-guide.md` for the canonical pattern.
+**Promoter mutations.** TERT promoter variants (C228T, C250T) are *not* missense — they sit upstream of the coding sequence. Don't search for them with a missense filter, and don't count all `TERT` mutations as promoter mutations. They are stored as `mutation_variant = 'Promoter'` (`mutation_type = '5''Flank'`), not in a separate profile, and whole-exome studies such as all of TCGA have none. See `mutation-frequency-guide.md` for the cohort check and the recipe.
 
 ### 17. FLAWED PREMISE OR NONEXISTENT DATA FIELD
 
