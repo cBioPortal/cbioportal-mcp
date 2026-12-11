@@ -52,6 +52,27 @@ ORDER BY patient_attribute, attr_id;
 - **patient_attribute**: true = patient attribute, false = sample attribute
 - **cancer_study_identifier**: the study (filter by study)
 
+### Search Every Study Before Saying a Marker Isn't Stored
+
+Many molecular and demographic markers are stored as clinical attributes in only a few studies, and those studies often don't come up in a name search. Before telling the user that a marker, classifier or demographic field is not in the database, or that "other studies don't record it", search attribute names and display names across **all** studies:
+
+```sql
+SELECT cancer_study_identifier, attr_id, display_name, patient_attribute
+FROM clinical_attribute_meta
+WHERE attr_id ILIKE '%TERT%' OR display_name ILIKE '%TERT%'
+   OR attr_id ILIKE '%CHR_7%' OR display_name ILIKE '%chr 7%'
+ORDER BY cancer_study_identifier;
+```
+
+Examples of markers that live in clinical attributes, not in the gene-level mutation or CNA tables:
+
+| Marker | Where it is |
+|---|---|
+| TERT promoter status, +7/−10 (chr 7 gain / chr 10 loss), IDH status for LGG and GBM together | `lgggbm_tcga_pub` (Merged Cohort of LGG and GBM, TCGA Cell 2016): `TERT_PROMOTER_STATUS`, `CHR_7_GAIN_CHR_10_LOSS`, `IDH_STATUS`, `GRADE` |
+| Race in endometrial cancer | `RACE` in the TCGA, CPTAC and MSK uterine studies, not only `ucec_ancestry_cds_msk_2023` |
+
+Gene-level CNA (`gistic`, `cna`) cannot give arm- or chromosome-level calls; check for a clinical attribute or a `generic_assay_type = 'ARMLEVEL_CNA'` profile before saying arm-level status is unavailable.
+
 ## Attribute Semantics and Matching
 
 ### Case-Insensitive Matching for Attribute Values
