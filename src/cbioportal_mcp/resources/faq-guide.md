@@ -124,7 +124,7 @@ The public cBioPortal largely uses **hg19/GRCh37**. However, some studies use **
 | HETLOSS | Shallow/Heterozygous deletion (GISTIC value -1) |
 | TMB | Tumor Mutational Burden (mutations per megabase) |
 | MSI | Microsatellite Instability |
-| OQL | Onco Query Language |
+| OQL | Onco Query Language (syntax for driver modifiers and merged gene tracks: `cbioportal://common-pitfalls#5c`) |
 | SV | Structural Variant |
 | RPPA | Reverse Phase Protein Array |
 | CH | Clonal Hematopoiesis |

@@ -72,3 +72,10 @@ def test_ch_studies_pitfall_says_blood_not_tumor():
 
     assert "msk_ch_2020" in fragment and "msk_ch_2023" in fragment
     assert "blood" in fragment.lower()
+
+
+def test_driver_pitfall_shows_merged_track_oql():
+    fragment = server.read_guide.fn.__wrapped__("cbioportal://common-pitfalls#5c")
+
+    assert '["RAS" KRAS: DRIVER; HRAS: DRIVER; NRAS: DRIVER]' in fragment
+    assert "cbioportal://common-pitfalls#5c" in server._load_resource("faq-guide.md")

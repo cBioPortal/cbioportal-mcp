@@ -273,6 +273,12 @@ If the driver query returns no rows (e.g. `driver_filter` is '' in all 78,142 ms
 
 Both `DRIVER` and `MUT_DRIVER` are correct; pick by the question. Use `MUT_DRIVER` when the user asks about mutations, `DRIVER` when they ask about any driver alteration (mutation, CNA or structural variant).
 
+**OQL merged gene tracks** (several genes in one OncoPrint row):
+- `["RAS" KRAS: DRIVER; HRAS: DRIVER; NRAS: DRIVER]` — one track labelled RAS, driver alterations of any of the three genes
+- `["RAS" KRAS HRAS NRAS]` — same track, all alterations
+- `[KRAS HRAS NRAS]` — no label; the track is named after the genes
+- The optional label goes in double quotes right after `[`. Modifiers go on each gene inside the brackets, with `;` between gene specs. A modifier after the closing bracket (`[KRAS HRAS NRAS]: DRIVER`) and an unquoted label (`[RAS: KRAS HRAS NRAS]`) are both syntax errors.
+
 **Key rules:**
 1. NEVER claim a mutation is an "OncoKB driver" without confirming from driver annotation data
 2. Always check for driver columns before answering driver mutation questions
