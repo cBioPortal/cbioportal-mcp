@@ -493,6 +493,16 @@ Whether a difference is significant needs Fisher's exact — hand off to cBioPor
 
 ## Combined Mutation + CNA Rate (Pathway / OncoPrint-Style)
 
+### Which alteration types the question asks for
+
+| User wording | Count |
+|---|---|
+| "mutated", "mutation", a protein change (V600E) | mutations only |
+| "altered", "alteration", "inactivated", "loss", "knocked out" | mutations + HOMDEL (+ structural variants), the portal's default for a gene query |
+| "amplified", "gain of" | AMP (`cna_alteration = 2`) |
+
+For a tumor suppressor, "loss" or "inactivation" counted from mutations alone misses deep deletions, often a large share. BAP1 in `meso_tcga_pan_can_atlas_2018` (`_cnaseq`, 82 samples): 18 mutated, 10 HOMDEL, 3 SV, 31 with any of these (37.8%), not 18 (22.0%). If the study has no CNA profile, say that deletions could not be counted. Put the alteration types you counted in the answer.
+
 For "% of tumors with an alteration in genes A, B, C" (mutation OR amplification/deep deletion), use the **`<study>_cnaseq` sample list** (table `sample_list_members`, column `list_stable_id`) as the denominator — samples profiled for both mutation and CNA, which is cBioPortal's default case set for mutation+CNA queries. Count only AMP (`2`) and HOMDEL (`-2`), not gains/shallow losses.
 
 ```sql
