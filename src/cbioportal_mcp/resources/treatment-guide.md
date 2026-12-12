@@ -120,6 +120,39 @@ GROUP BY timing, treatment
 ORDER BY timing, patients DESC;
 ```
 
+### Specimen Collected Before or After a Treatment
+
+For "mutation X after drug Y exposure vs unexposed" or "post-treatment specimens", compare **specimens** by when each was collected, not patients by whether they were ever treated. A patient treated later often has specimens from before treatment; grouping by "ever exposed" mixes those in.
+
+Each specimen's date is the `Sample acquisition` event, whose `SAMPLE_ID` key holds the sample stable id (`Sequencing` events carry the same key). Build `sample_unique_id` from it:
+
+```sql
+WITH sample_dates AS (
+    SELECT concat(cancer_study_identifier, '_', value) AS sample_unique_id,
+           patient_unique_id, min(start_date) AS sample_date
+    FROM clinical_event_data_derived
+    WHERE cancer_study_identifier = 'msk_chord_2024'
+      AND event_type = 'Sample acquisition' AND key = 'SAMPLE_ID'
+    GROUP BY sample_unique_id, patient_unique_id
+),
+first_tx AS (
+    SELECT patient_unique_id, min(start_date) AS tx_date
+    FROM treatment_event_agents
+    WHERE cancer_study_identifier = 'msk_chord_2024' AND upper(agent) = 'OSIMERTINIB'
+    GROUP BY patient_unique_id
+)
+SELECT
+    multiIf(t.patient_unique_id = '', 'never treated',
+            s.sample_date >= t.tx_date, 'collected on/after first dose',
+            'collected before first dose') AS timing,
+    count() AS samples
+FROM sample_dates s
+LEFT JOIN first_tx t ON t.patient_unique_id = s.patient_unique_id
+GROUP BY timing;
+```
+
+Join on `SAMPLE_ID`, not on the patient: a patient-level join repeats every date for each of the patient's samples. Report all three groups. In `msk_chord_2024` NSCLC this gives MET amplification in 20/181 specimens collected on or after the first osimertinib dose, 10/893 before it, and 111/6,735 from never-treated patients.
+
 ### Link Treatment to Genomic Alterations
 
 Find patients with a specific mutation and their treatments:
