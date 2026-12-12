@@ -26,6 +26,13 @@ ALTER TABLE sample MODIFY COLUMN patient_id
   COMMENT 'Foreign key to patient.internal_id. Links sample to its patient.';
 
 -- ============================================================================
+-- sample_derived table
+-- ============================================================================
+
+ALTER TABLE sample_derived MODIFY COLUMN sample_type
+  COMMENT 'Generic sample class: "Primary Solid Tumor" for almost every tumor sample, metastases included. Never use it for primary vs metastasis; use clinical_data_derived attribute_name = ''SAMPLE_TYPE'' (Primary, Metastasis, ...). See cbioportal://common-pitfalls#5b.';
+
+-- ============================================================================
 -- patient table
 -- ============================================================================
 
