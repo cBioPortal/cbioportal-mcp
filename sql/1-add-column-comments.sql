@@ -58,6 +58,13 @@ ALTER TABLE clinical_data_derived MODIFY COLUMN type
   COMMENT 'Data level: "sample" for sample-level attributes (e.g., SAMPLE_TYPE), "patient" for patient-level attributes (e.g., AGE, OS_MONTHS).';
 
 -- ============================================================================
+-- sample_to_gene_panel_derived table
+-- ============================================================================
+
+ALTER TABLE sample_to_gene_panel_derived MODIFY COLUMN sample_unique_id
+  COMMENT 'One row per sample and molecular profile. Count specimens with uniqExact(sample_unique_id). A sample can have several profiles on the same panel, even for one alteration type.';
+
+-- ============================================================================
 -- genomic_event_derived table (key table for mutation/CNA queries)
 -- ============================================================================
 
