@@ -728,7 +728,7 @@ def _arm_metadata_sql(studies, feature):
     """
 
 
-def _arm_counts_sql(study_id, profile, feature, filters):
+def _arm_counts_sql(study_id, profile, feature, filters, include_qc=False):
     study = _sql_str(study_id)
     conditions = ""
     for name, predicate in filters.items():
@@ -738,11 +738,33 @@ def _arm_counts_sql(study_id, profile, feature, filters):
                 WHERE cancer_study_identifier = {study} AND type = 'sample'
                   AND attribute_name = {_sql_str(name)} AND {predicate}
             )"""
+    qc_select = qc_join = qc_group = ""
+    if include_qc:
+        # Collapse duplicate sample flags before joining, including equivalent encodings.
+        qc_select = "coalesce(nullIf(qc_status, ''), 'missing') AS qc_flag,"
+        qc_join = f"""
+            LEFT JOIN (
+                SELECT sample_unique_id,
+                       if(uniqExact(flag) = 1, any(flag), 'conflict') AS qc_status
+                FROM (
+                    SELECT sample_unique_id,
+                           multiIf(lower(trimBoth(attribute_value)) IN ('true', 'pass'), 'pass',
+                                   lower(trimBoth(attribute_value)) IN ('false', 'fail'), 'fail',
+                                   'unknown') AS flag
+                    FROM clinical_data_derived
+                    WHERE cancer_study_identifier = {study} AND type = 'sample'
+                      AND attribute_name = 'FACETS_QC'
+                      AND lower(trimBoth(attribute_value)) NOT IN ('', 'na', 'n/a')
+                )
+                GROUP BY sample_unique_id
+            ) AS qc ON qc.sample_unique_id = cohort.sample_unique_id
+        """
+        qc_group = "GROUP BY qc_flag ORDER BY qc_flag"
     # profile_type and entity_stable_id lead the large assay table sort key.
     # One row per sample on both sides. A missing right row is '' or NULL
     # depending on join_use_nulls. Never let it count as Unchanged.
     return f"""
-        SELECT count() AS samples,
+        SELECT {qc_select} count() AS samples,
                countIf(status = 'Gain') AS gain, countIf(status = 'Loss') AS loss,
                countIf(status = 'Unchanged') AS unchanged,
                countIf(ifNull(status, '') = '') AS missing
@@ -762,6 +784,7 @@ def _arm_counts_sql(study_id, profile, feature, filters):
               AND patient_level = 0 AND value NOT IN ('', 'NA', 'N/A')
             GROUP BY sample_unique_id
         ) AS calls USING (sample_unique_id)
+        {qc_join} {qc_group}
     """
 
 
@@ -772,6 +795,8 @@ def _arm_counts_sql(study_id, profile, feature, filters):
     Optionally filter by exact sample PRIMARY_SITE and/or an explicit list of
     ONCOTREE_CODE values (case insensitive, no automatic descendant expansion).
     Returns distinct samples, measured, Gain, Loss, Unchanged and missing.
+    Set include_facets_qc to also split these counts by sample FACETS_QC.
+    This quality flag describes the analysis. It does not invalidate a call.
     Requires a categorical ARMLEVEL_CNA profile with an <arm>_status feature.
     Specimen codes cannot establish patient histology. Arm gain alone cannot
     establish an isochromosome.
@@ -783,6 +808,7 @@ def get_chromosome_arm_counts(
     arm: str,
     primary_site: str | None = None,
     oncotree_codes: list[str] | None = None,
+    include_facets_qc: bool = False,
 ) -> dict:
     try:
         studies = _study_candidates(study_id)
@@ -811,27 +837,44 @@ def get_chromosome_arm_counts(
             )
         if len(profiles) != 1:
             return {"error_message": f"Multiple profiles for {arm}. Cannot combine arm calls."}
-        if filters:
+        requested = set(filters)
+        if include_facets_qc:
+            requested.add("FACETS_QC")
+        with_qc = False
+        if requested:
             fields, _ = _run_live(
                 "domain_tools.arm_fields",
                 f"""
                 SELECT DISTINCT attribute_name FROM clinical_data_derived
                 WHERE cancer_study_identifier = {_sql_str(study)} AND type = 'sample'
-                  AND attribute_name IN {_sql_list(filters)} AND trimBoth(attribute_value) != ''
+                  AND attribute_name IN {_sql_list(sorted(requested))}
+                  AND trimBoth(attribute_value) != ''
+                  AND (attribute_name != 'FACETS_QC'
+                       OR lower(trimBoth(attribute_value)) NOT IN ('na', 'n/a'))
             """,
             )
-            missing = filters.keys() - {r["attribute_name"] for r in fields}
+            available = {r["attribute_name"] for r in fields}
+            with_qc = include_facets_qc and "FACETS_QC" in available
+            missing = filters.keys() - available
             if missing:
                 return {"error_message": "Unavailable sample fields: " + ", ".join(sorted(missing))}
         rows, meta = _run_live(
-            "domain_tools.arm_counts", _arm_counts_sql(study, profiles[0], feature, filters)
+            "domain_tools.arm_counts",
+            _arm_counts_sql(study, profiles[0], feature, filters, with_qc),
         )
-        row = {k: int(rows[0][k]) for k in ARM_COLUMNS if k != "measured"}
-        row["measured"] = row["gain"] + row["loss"] + row["unchanged"]
-        if row["measured"] + row["missing"] != row["samples"]:
-            return {
-                "error_message": "Conflicting or unrecognized chromosome arm calls in this cohort."
-            }
+        total = dict.fromkeys(ARM_COLUMNS, 0)
+        breakdown = []
+        for group in rows:
+            row = {k: int(group[k]) for k in ARM_COLUMNS if k != "measured"}
+            row["measured"] = row["gain"] + row["loss"] + row["unchanged"]
+            if row["measured"] + row["missing"] != row["samples"]:
+                return {
+                    "error_message": "Conflicting or unrecognized chromosome arm calls."
+                }
+            for key in ARM_COLUMNS:
+                total[key] += row[key]
+            if with_qc:
+                breakdown.append({"status": group["qc_flag"], **row})
         result = {
             "study_id": study,
             "available": True,
@@ -839,8 +882,10 @@ def get_chromosome_arm_counts(
             "feature": feature,
             "primary_site": primary_site,
             "oncotree_codes": oncotree_codes,
-            "rows": [row],
+            "rows": [total],
         }
+        if include_facets_qc:
+            result["facets_qc"] = {"available": with_qc, "rows": breakdown}
         if arm == "12p":
             result["note"] = "12p gain alone cannot establish isochromosome 12p."
         return _finish(result, meta, ARM_COLUMNS)

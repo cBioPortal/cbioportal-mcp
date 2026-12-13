@@ -168,3 +168,59 @@ async def test_arm_tool_over_mcp(assay):
     assert table_to_records(reply.structured_content) == [
         dict(samples=2, measured=1, gain=1, loss=0, unchanged=0, missing=1)
     ]
+
+
+def test_qc_unavailable_preserves_counts(assay):
+    assay.command(
+        """INSERT INTO clinical_data_derived VALUES
+        ('s','a','FACETS_QC','Pass','patient'), ('s_other','a','FACETS_QC','Fail','sample'),
+        ('s','b','FACETS_QC','NA','sample')"""
+    )
+    original = counts("s", "12p")
+    assert "facets_qc" not in original
+    result = counts("s", "12p", include_facets_qc=True)
+    assert result["facets_qc"] == {"available": False, "rows": []}
+    assert table_to_records(result) == table_to_records(original)
+
+
+def test_qc_groups_do_not_filter_or_multiply_calls(assay):
+    assay.command(
+        """INSERT INTO clinical_data_derived VALUES
+        ('s','a','FACETS_QC',' Pass ','sample'), ('s','a','FACETS_QC','TRUE','sample'),
+        ('s','a','FACETS_QC','Fail','patient'), ('s','b','FACETS_QC','Fail','sample'),
+        ('s','c','FACETS_QC','false','sample'), ('s','d','FACETS_QC','N/A','sample'),
+        ('s_other','d','FACETS_QC','Pass','sample'), ('s','e','FACETS_QC','pending','sample'),
+        ('s','f','FACETS_QC','Fail','sample'), ('s','f','FACETS_QC','Pass','sample')"""
+    )
+    result = counts("s", "12p", "Mediastinum", include_facets_qc=True)
+    assert table_to_records(result) == table_to_records(counts("s", "12p", "Mediastinum"))
+    assert result["facets_qc"]["available"]
+    groups = {r["status"]: r for r in result["facets_qc"]["rows"]}
+    assert set(groups) == {"pass", "fail", "missing"}
+    assert groups["pass"]["samples"] == groups["pass"]["gain"] == 1
+    assert groups["fail"] == dict(
+        status="fail", samples=2, measured=1, gain=0, loss=1, unchanged=0, missing=1
+    )
+    assert groups["missing"]["unchanged"] == 1
+    all_rows = counts("s", "12p", include_facets_qc=True)["facets_qc"]["rows"]
+    assert {r["status"] for r in all_rows} == {"pass", "fail", "missing", "conflict", "unknown"}
+    assert sum(r["samples"] for r in all_rows) == 6
+    empty = counts("s", "12p", "No match", include_facets_qc=True)
+    assert table_to_records(empty)[0]["samples"] == 0
+    assert empty["facets_qc"] == {"available": True, "rows": []}
+
+
+@pytest.mark.asyncio
+async def test_qc_over_mcp(assay):
+    assay.command("INSERT INTO clinical_data_derived VALUES ('s','a','FACETS_QC','Fail','sample')")
+    async with Client(server.mcp) as client:
+        reply = await client.call_tool(
+            "get_chromosome_arm_counts",
+            dict(study_id="s", arm="12p", oncotree_codes=["SEM"], include_facets_qc=True),
+        )
+    result = reply.structured_content
+    assert table_to_records(result)[0]["samples"] == 2
+    assert [(r["status"], r["measured"]) for r in result["facets_qc"]["rows"]] == [
+        ("fail", 1),
+        ("missing", 0),
+    ]
