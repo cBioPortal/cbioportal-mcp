@@ -314,13 +314,15 @@ def test_zero_match_cohort_errors_in_sample_grain_apps(monkeypatch, builder):
 def test_invalid_attribute_is_rejected_by_the_tool(monkeypatch):
     # The validator must reject at the tool boundary, not produce a wrong answer.
     _setup(monkeypatch)
-    result = server.survival_curve(study_id="study", cohort={"BAD NAME!": ["x"]})
+    result = server.survival_curve.fn.__wrapped__(study_id="study", cohort={"BAD NAME!": ["x"]})
     assert "Invalid attribute name" in result["error"]
 
 
 def test_compound_cohort_is_rejected_by_the_tool(monkeypatch):
     _setup(monkeypatch)
-    result = server.oncoprint(study_id="study", cohort={"CANCER_TYPE": [BREAST], "SEX": ["Female"]})
+    result = server.oncoprint.fn.__wrapped__(
+        study_id="study", cohort={"CANCER_TYPE": [BREAST], "SEX": ["Female"]}
+    )
     assert "exactly one attribute" in result["error"]
 
 
@@ -393,8 +395,9 @@ def test_all_four_tools_expose_a_cohort_argument():
         server.mutation_diagram,
         server.alteration_cooccurrence,
     ):
-        params = inspect.signature(tool).parameters
-        assert "cohort" in params, f"{tool.__name__} is missing the cohort argument"
+        fn = tool.fn.__wrapped__
+        params = inspect.signature(fn).parameters
+        assert "cohort" in params, f"{fn.__name__} is missing the cohort argument"
         assert params["cohort"].default is None
 
 

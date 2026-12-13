@@ -321,7 +321,7 @@ def test_payload_no_data_errors(monkeypatch):
 
 
 def test_oncoprint_bad_study_id():
-    out = server.oncoprint("bad id!")
+    out = server.oncoprint.fn.__wrapped__("bad id!")
     assert "error" in out
     assert out["genes"] == [] and out["samples"] == []
     assert out["study_id"] == "bad id!"
@@ -329,13 +329,15 @@ def test_oncoprint_bad_study_id():
 
 def test_oncoprint_bad_gene(monkeypatch):
     monkeypatch.setattr(server, "run_select_query", _make_fake())
-    out = server.oncoprint("valid_study", genes=["bad gene!"])
+    out = server.oncoprint.fn.__wrapped__("valid_study", genes=["bad gene!"])
     assert "error" in out
 
 
 def test_oncoprint_bad_alteration_type(monkeypatch):
     monkeypatch.setattr(server, "run_select_query", _make_fake())
-    out = server.oncoprint("valid_study", genes=["TP53"], alteration_types=["nonsense"])
+    out = server.oncoprint.fn.__wrapped__(
+        "valid_study", genes=["TP53"], alteration_types=["nonsense"]
+    )
     assert "error" in out
 
 
@@ -343,7 +345,7 @@ def test_oncoprint_happy_path(monkeypatch):
     monkeypatch.setattr(
         server, "run_select_query", _make_fake(events=EVENTS, profiled=PROFILED, clinical=CLINICAL)
     )
-    out = server.oncoprint("valid_study", genes=["TP53", "KRAS", "PIK3CA"])
+    out = server.oncoprint.fn.__wrapped__("valid_study", genes=["TP53", "KRAS", "PIK3CA"])
     assert "error" not in out
     assert out["genes"] == ["KRAS", "TP53", "PIK3CA"]
     assert out["n_samples_shown"] == 6

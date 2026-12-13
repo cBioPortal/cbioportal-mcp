@@ -209,7 +209,7 @@ def test_fetch_lollipop_mutations_query_shape(monkeypatch):
 
 
 def test_mutation_diagram_bad_study_id():
-    out = server.mutation_diagram("bad id!", "TP53")
+    out = server.mutation_diagram.fn.__wrapped__("bad id!", "TP53")
     assert "error" in out
     assert out["mutations"] == []
     assert out["study_id"] == "bad id!" and out["gene"] == "TP53"
@@ -217,7 +217,7 @@ def test_mutation_diagram_bad_study_id():
 
 def test_mutation_diagram_bad_gene(monkeypatch):
     monkeypatch.setattr(server, "run_select_query", _fake_mutations([]))
-    out = server.mutation_diagram("valid_study", "bad gene!")
+    out = server.mutation_diagram.fn.__wrapped__("valid_study", "bad gene!")
     assert "error" in out
     assert out["mutations"] == []
 
@@ -225,7 +225,7 @@ def test_mutation_diagram_bad_gene(monkeypatch):
 def test_mutation_diagram_happy_path(monkeypatch):
     rows = [_mut_row("s1", "p.V600E"), _mut_row("s2", "p.V600E"), _mut_row("s3", "p.R175H")]
     monkeypatch.setattr(server, "run_select_query", _fake_mutations(rows))
-    out = server.mutation_diagram("valid_study", "BRAF")
+    out = server.mutation_diagram.fn.__wrapped__("valid_study", "BRAF")
     assert "error" not in out
     assert out["gene"] == "BRAF"
     assert out["mutations"][0]["protein_change"] == "V600E"
@@ -236,14 +236,19 @@ def test_mutation_diagram_happy_path(monkeypatch):
 
 
 def test_lollipop_app_config_allows_genome_nexus():
-    cfg = ui.app_config(ui.LOLLIPOP_UI_URI, connect_domains=[ui.GENOME_NEXUS_ORIGIN])
-    assert cfg.resource_uri == ui.LOLLIPOP_UI_URI == "ui://cbioportal/lollipop"
+    meta = ui.tool_meta(ui.LOLLIPOP_UI_URI)
+    assert meta["ui"]["resourceUri"] == ui.LOLLIPOP_UI_URI == "ui://cbioportal/lollipop"
+    assert meta["ui"]["visibility"] == ["model"]
     # The lollipop is the one widget that reaches the network: its CSP must
     # allow connecting to Genome Nexus (and only that).
-    assert cfg.csp is not None
-    assert cfg.csp.connect_domains == [ui.GENOME_NEXUS_ORIGIN]
     assert ui.GENOME_NEXUS_ORIGIN == "https://www.genomenexus.org"
-    assert cfg.visibility == ["model"]
+    res_meta = ui.resource_meta(connect_domains=[ui.GENOME_NEXUS_ORIGIN])
+    assert res_meta == {
+        "ui": {
+            "prefersBorder": True,
+            "csp": {"connectDomains": [ui.GENOME_NEXUS_ORIGIN]},
+        }
+    }
 
 
 def test_lollipop_widget_html_loads():
@@ -253,12 +258,19 @@ def test_lollipop_widget_html_loads():
 
 
 async def test_lollipop_resource_declares_genome_nexus_csp():
-    res = await server.mcp.read_resource(ui.LOLLIPOP_UI_URI)
-    mcp_res = res.to_mcp_result(ui.LOLLIPOP_UI_URI)
-    meta = mcp_res.contents[0].meta
-    assert meta is not None
-    assert meta["ui"]["prefersBorder"] is True
-    assert meta["ui"]["csp"]["connectDomains"] == [ui.GENOME_NEXUS_ORIGIN]
+    from fastmcp import Client
+
+    async with Client(server.mcp) as client:
+        caps = client.initialize_result.capabilities
+        assert ui.UI_EXTENSION_ID in (caps.extensions or {})
+
+        contents = await client.read_resource(ui.LOLLIPOP_UI_URI)
+        assert len(contents) == 1
+        assert contents[0].mimeType == ui.UI_MIME_TYPE
+        meta = contents[0].meta
+        assert meta is not None
+        assert meta["ui"]["prefersBorder"] is True
+        assert meta["ui"]["csp"]["connectDomains"] == [ui.GENOME_NEXUS_ORIGIN]
 
 
 def test_lollipop_merges_p_prefix_and_rejects_bad_gene(monkeypatch):

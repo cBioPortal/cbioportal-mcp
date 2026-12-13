@@ -10,6 +10,9 @@ from _fakedb import FakeDB
 
 from cbioportal_mcp import server
 
+_oncoprint = server.oncoprint.fn.__wrapped__
+_alteration_cooccurrence = server.alteration_cooccurrence.fn.__wrapped__
+
 STUDY = "study_x"
 
 
@@ -40,7 +43,7 @@ def test_merged_and_filtered_tracks_keep_user_order(db):
         'SMARCA4; ARID1A; ["All three" SMARCA4 SMARCB1 ARID1A]; '
         '["Truncating" SMARCA4: TRUNC; SMARCB1: TRUNC; ARID1A: TRUNC]'
     )
-    p = server.oncoprint(study_id=STUDY, oql=q, clinical_tracks=[])
+    p = _oncoprint(study_id=STUDY, oql=q, clinical_tracks=[])
 
     assert "error" not in p, p.get("error")
     assert p["genes"] == ["SMARCA4", "ARID1A", "All three", "Truncating"]
@@ -64,7 +67,7 @@ def test_exclusions_report_what_they_removed(db):
     db.add_mutation(s[1], "EGFR", "G719S")  # still altered through G719S
     db.add_mutation(s[2], "EGFR", "E746_A750del", "In_Frame_Del")
 
-    p = server.oncoprint(study_id=STUDY, oql="EGFR: MUT != T790M MUT != L858R", clinical_tracks=[])
+    p = _oncoprint(study_id=STUDY, oql="EGFR: MUT != T790M MUT != L858R", clinical_tracks=[])
 
     label = "EGFR: MUT != T790M MUT != L858R"
     assert p["gene_stats"][0]["gene"] == label and p["gene_stats"][0]["altered"] == 2
@@ -90,18 +93,18 @@ def test_exclusions_report_what_they_removed(db):
 def test_exclusion_matching_nothing_is_called_out(db):
     s = _samples(db, 3)
     db.add_mutation(s[0], "EGFR", "G719S")
-    p = server.oncoprint(study_id=STUDY, oql="EGFR: MUT != T790M", clinical_tracks=[])
+    p = _oncoprint(study_id=STUDY, oql="EGFR: MUT != T790M", clinical_tracks=[])
     assert any("matched no event in this cohort" in w for w in p["warnings"])
 
 
 def test_driver_filter_refused_without_annotations_and_allowed_with_them(db):
     s = _samples(db, 4)
     db.add_mutation(s[0], "TP53", "R175H")
-    p = server.oncoprint(study_id=STUDY, oql="TP53: MUT_DRIVER", clinical_tracks=[])
+    p = _oncoprint(study_id=STUDY, oql="TP53: MUT_DRIVER", clinical_tracks=[])
     assert "DRIVER filters need driver annotations" in p["error"]
 
     db.add_mutation(s[1], "TP53", "R248Q", driver="Putative_Driver")
-    p = server.oncoprint(study_id=STUDY, oql="TP53: MUT_DRIVER", clinical_tracks=[])
+    p = _oncoprint(study_id=STUDY, oql="TP53: MUT_DRIVER", clinical_tracks=[])
     assert "error" not in p
     assert set(p["cells"]["TP53: MUT_DRIVER"]) == {s[1]}
 
@@ -111,19 +114,17 @@ def test_collapsed_mutation_classes(db):
     db.add_mutation(s[0], "TP53", "R175H")
     db.add_mutation(s[1], "TP53", "R213*", "Nonsense_Mutation")
     for kwargs in ({"genes": ["TP53"]}, {"oql": "TP53: MUT"}):
-        p = server.oncoprint(
-            study_id=STUDY, clinical_tracks=[], mutation_classes="collapsed", **kwargs
-        )
+        p = _oncoprint(study_id=STUDY, clinical_tracks=[], mutation_classes="collapsed", **kwargs)
         classes = {c["mut"] for row in p["cells"].values() for c in row.values()}
         assert classes == {"mutation"}
         assert p["mutation_classes"] == "collapsed"
-    bad = server.oncoprint(study_id=STUDY, genes=["TP53"], mutation_classes="simple")
+    bad = _oncoprint(study_id=STUDY, genes=["TP53"], mutation_classes="simple")
     assert "mutation_classes must be one of detailed, collapsed" in bad["error"]
 
 
 def test_genes_and_oql_are_exclusive(db):
     _samples(db, 2)
-    p = server.oncoprint(study_id=STUDY, genes=["TP53"], oql="TP53: MUT")
+    p = _oncoprint(study_id=STUDY, genes=["TP53"], oql="TP53: MUT")
     assert "either genes/alteration_types or oql" in p["error"]
 
 
@@ -131,7 +132,7 @@ def test_merged_track_profiled_when_any_gene_is(db):
     wes = _samples(db, 2)
     panel = db.add_sample(STUDY, "p1", wes=False, panel_genes={"BRCA1"})
     db.add_mutation(wes[0], "BRCA2", "K3326*", "Nonsense_Mutation")
-    p = server.oncoprint(study_id=STUDY, oql="[BRCA1 BRCA2]", clinical_tracks=[])
+    p = _oncoprint(study_id=STUDY, oql="[BRCA1 BRCA2]", clinical_tracks=[])
     stats = p["gene_stats"][0]
     assert stats["profiled"] == 3 and stats["altered"] == 1
     assert panel not in p["not_profiled"].get("BRCA1 / BRCA2", [])
@@ -149,7 +150,7 @@ def test_pathway_tracks_use_complete_case_profiling(db):
         db.add_mutation(s[i], "BRCA2", "K3326*", "Nonsense_Mutation")
     db.add_mutation(partial, "CDKN2A", "R80*", "Nonsense_Mutation")
 
-    p = server.alteration_cooccurrence(
+    p = _alteration_cooccurrence(
         study_id=STUDY,
         tracks=['["Cell cycle" CDKN2A CDK4]', '["HRR" BRCA1 BRCA2]'],
     )
@@ -184,13 +185,13 @@ def _simpson(db):
 
 def test_stratified_cooccurrence_removes_tissue_confounding(db):
     _simpson(db)
-    crude = server.alteration_cooccurrence(study_id=STUDY, genes=["TP53", "APC"])
+    crude = _alteration_cooccurrence(study_id=STUDY, genes=["TP53", "APC"])
     assert crude["pairs"][0]["tendency"] == "Co-occurrence"
     assert crude["pairs"][0]["p_value"] < 0.01
     assert crude["stratification"] is None
     assert any("NOT adjusted for tumour type" in w for w in crude["warnings"])
 
-    adjusted = server.alteration_cooccurrence(
+    adjusted = _alteration_cooccurrence(
         study_id=STUDY, genes=["TP53", "APC"], stratify_by="CANCER_TYPE"
     )
     pair = adjusted["pairs"][0]
@@ -208,7 +209,7 @@ def test_auto_selected_genes_say_they_are_not_a_genome_wide_search(db):
     s = _samples(db, 4)
     db.add_mutation(s[0], "TP53", "R175H")
     db.add_mutation(s[1], "KRAS", "G12D")
-    p = server.alteration_cooccurrence(study_id=STUDY)
+    p = _alteration_cooccurrence(study_id=STUDY)
     assert any(
         "not a genome-wide search" in w and "alteration_enrichment" in w for w in p["warnings"]
     )
@@ -216,7 +217,7 @@ def test_auto_selected_genes_say_they_are_not_a_genome_wide_search(db):
 
 def test_tracks_and_genes_are_exclusive_and_bounded(db):
     _samples(db, 2)
-    p = server.alteration_cooccurrence(study_id=STUDY, genes=["TP53", "KRAS"], tracks=["TP53"])
+    p = _alteration_cooccurrence(study_id=STUDY, genes=["TP53", "KRAS"], tracks=["TP53"])
     assert "either genes/alteration_types or tracks" in p["error"]
-    p = server.alteration_cooccurrence(study_id=STUDY, tracks=[f"G{i}" for i in range(13)])
+    p = _alteration_cooccurrence(study_id=STUDY, tracks=[f"G{i}" for i in range(13)])
     assert "tests at most 12" in p["error"]

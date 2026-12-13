@@ -53,7 +53,7 @@ def test_pitfalls_document_the_documented_incident():
 
 def test_oql_guide_is_registered_and_lists_refused_constructs():
     assert "cbioportal://oql-guide" in {uri for uri, _ in server.GUIDES}
-    guide = server.read_guide("cbioportal://oql-guide")
+    guide = server.read_guide.fn.__wrapped__("cbioportal://oql-guide")
     assert "## Refused" in guide and "EXP" in guide and "DRIVER" in guide
     assert "EGFR: MUT != T790M MUT != L858R" in guide
     assert len(guide.split()) < 600

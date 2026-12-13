@@ -187,7 +187,7 @@ def test_cooccurrence_pair_returns_none_on_empty_universe():
 
 
 def test_tool_bad_study_id():
-    out = server.alteration_cooccurrence("bad id!", ["TP53", "KRAS"])
+    out = server.alteration_cooccurrence.fn.__wrapped__("bad id!", ["TP53", "KRAS"])
     assert "error" in out
     assert out["genes"] == [] and out["pairs"] == []
     assert out["study_id"] == "bad id!"
@@ -195,7 +195,7 @@ def test_tool_bad_study_id():
 
 def test_tool_invalid_alteration_type_returns_error(monkeypatch):
     _setup(monkeypatch, [], WES10)
-    out = server.alteration_cooccurrence("valid_study", ["TP53", "KRAS"], ["bogus"])
+    out = server.alteration_cooccurrence.fn.__wrapped__("valid_study", ["TP53", "KRAS"], ["bogus"])
     assert "error" in out
     assert out["pairs"] == []
 
@@ -203,7 +203,7 @@ def test_tool_invalid_alteration_type_returns_error(monkeypatch):
 def test_tool_happy_path(monkeypatch):
     events = [_ev(s, "TP53") for s in ["s1", "s2"]] + [_ev("s1", "KRAS")]
     _setup(monkeypatch, events, WES10)
-    out = server.alteration_cooccurrence("valid_study", ["TP53", "KRAS"])
+    out = server.alteration_cooccurrence.fn.__wrapped__("valid_study", ["TP53", "KRAS"])
     assert "error" not in out
     assert len(out["pairs"]) == 1
 
@@ -212,11 +212,12 @@ def test_tool_happy_path(monkeypatch):
 
 
 def test_cooccurrence_app_config():
-    cfg = ui.app_config(ui.COOCCURRENCE_UI_URI)
-    assert cfg.resource_uri == ui.COOCCURRENCE_UI_URI == "ui://cbioportal/cooccurrence"
-    assert cfg.visibility == ["model"]
+    meta = ui.tool_meta(ui.COOCCURRENCE_UI_URI)
+    assert meta["ui"]["resourceUri"] == ui.COOCCURRENCE_UI_URI == "ui://cbioportal/cooccurrence"
+    assert meta["ui"]["visibility"] == ["model"]
     # Self-contained widget: no network, so no CSP connect allowlist.
-    assert cfg.csp is None
+    res_meta = ui.resource_meta()
+    assert res_meta == {"ui": {"prefersBorder": True}}
 
 
 def test_cooccurrence_widget_html_loads():

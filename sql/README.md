@@ -13,9 +13,12 @@ MCP agent can reason about it.
 | 1 | `1-add-column-comments.sql` | Attach human-readable `COMMENT`s so the agent can self-introspect column meaning. |
 | 2 | `2-add-oncotree-fields.sql` | Add OncoTree fields to `type_of_cancer` (auto-generated). |
 | 3 | `3-add-cancer-study-query-preferences.sql` | Creates `cancer_study_query_preferences` table + pattern-detected preferences (currently `pan_cancer_tcga`). |
-| 4 | `4-mutation-frequency-views.sql` | Mutation-frequency parameterized views (`gene_mutation_frequency_by_cancer_type`, `top_mutated_genes_in_cohort`) and the two coverage building-block views (`mutation_panel_gene_coverage`, `mutation_wes_coverage`). Handles the "WES is not in `gene_panel`" trap that produces >100% frequencies. See `cbioportal://mutation-frequency-guide`. |
+| 4 | `4-mutation-frequency-views.sql` | Gene-frequency parameterized views: mutation (`gene_mutation_frequency_by_cancer_type`, `gene_mutation_frequency_in_study`, `gene_mutation_frequency_in_studies`, `top_mutated_genes_in_cohort`, `top_mutated_genes_in_study`), any alteration (`gene_alteration_frequency_by_cancer_type`, `gene_alteration_counts_per_study`), single-study views mirroring the portal's study-view charts (`gene_mutation_variants_in_study`, `co_altered_genes_in_study`, `top_cna_genes_in_study`, `gene_cna_distribution_in_study`, `top_sv_genes_in_study`), plus coverage building-block views (`mutation_panel_gene_coverage`, `mutation_wes_coverage`, `cna_panel_gene_coverage`, `cna_wes_coverage`, `sv_panel_gene_coverage`, `sv_wes_coverage`). Handles the "WES is not in `gene_panel`" trap that produces >100% frequencies. See `cbioportal://mutation-frequency-guide`. |
 | 5 | `5-gene-expression-views.sql` | Gene-expression / copy-number-value / methylation views, backed by `genetic_alteration_derived`. Currently `gene_pair_coexpression(study, gene_a, gene_b, profile_type)` for Spearman correlation between two genes. See `cbioportal://gene-expression-guide`. |
-| 6 | `6-cross-study-views.sql` | `gene_alteration_counts_per_study(studies, gene, alteration, oncotree_codes)` — per-study cohort / profiled / altered counts with the panel ∪ WES denominator, raw-SQL parity for the `cross_study_alteration_frequency` tool (which does not depend on it). See `cbioportal://mutation-frequency-guide` → "Across named studies". |
+| 6 | `6-add-study-data-type-counts.sql` | Per-study sample counts by data type on `cancer_study` (`sample_count`, `mutation_sample_count`, `cna_sample_count`, …, `treatment_patient_count`, `resource_sample_counts`), computed like cBioPortal's DETAILED study projection so they match the portal's study list and "Data type" filter. Rebuilds the table and swaps it in with `EXCHANGE TABLES`. See `cbioportal://sample-filtering-guide` §4. |
+| 7 | `7-clinical-views.sql` | Builds `treatment_event_agents` (one row per Treatment event with an AGENT) at clone time. Study-view chart views for one study: `treatment_counts_in_study(study)` (patients per treatment agent, with type/subtype arrays — the portal's Treatment chart), `treatment_regimens_in_study(study)` (same-day agent combinations), and `clinical_attribute_counts(study, attribute)` (categorical clinical chart with the portal's NA row). See `cbioportal://clinical-data-guide`. |
+| 8 | `8-study-scoped-tables.sql` | Builds `sample_list_members` (the portal's case sets, `<study>_all`, `_sequenced`, `_cnaseq`, ..., one row per sample) and adds `cancer_study_identifier` to `genetic_profile`, `clinical_attribute_meta`, `resource`, `resource_definition`, `cancer_study_tags` and `generic_assay_profile_entity_derived`, a computed (`ALIAS`) column on `generic_assay_data_derived`, and renames `mutation_derived.studyId`, so every study-scoped table the agent reads has the study id as `cancer_study_identifier`. |
+| 9 | `9-hide-raw-tables.sql` | Drops the raw cBioPortal tables the agent no longer needs, after every file above has built what it reads from them. |
 
 Everything under `sql/` directly is **portable** — works against any cBioPortal deployment. Deployment-specific SQL lives under `sql/portal-specific/<portal-name>/`:
 
@@ -72,3 +75,31 @@ Two options for adding your own preferences:
 - The agent discovers available preferences via
   `SELECT DISTINCT preference_name FROM cancer_study_query_preferences` —
   no hardcoded list anywhere outside SQL.
+
+## View execution privileges
+
+Every ordinary view (including parameterized views) explicitly declares
+`SQL SECURITY INVOKER`. Create the views with the admin account as usual;
+callers need `SELECT` on both the view and its underlying tables. The public
+MCP user's direct `GRANT SELECT ON <database>.*` covers both, so the next daily
+clone preserves query results while ensuring views execute with the caller's
+privileges and any applicable row policies.
+
+The clause requires **ClickHouse 24.2 or newer** (see the
+[24.2 release presentation](https://presentations.clickhouse.com/2024-release-24.2/)).
+This is the minimum for the security clause, not a compatibility guarantee for
+all other SQL in this directory. Parameterized views keep their existing
+arguments and table-function call syntax. There are currently no materialized
+views under `sql/` and no conversion exceptions. Future materialized views need
+separate review: ClickHouse explicitly disallows `SQL SECURITY INVOKER` for them
+(see [view security semantics](https://clickhouse.com/docs/sql-reference/statements/create/view#sql_security)).
+
+`tests/test_sql_view_security.py` checks every `*.sql` recursively, including
+portal-specific files, to prevent ordinary views from losing the explicit clause.
+
+## Study-level access control (not applied here)
+
+Row policies for a *restricted* deployment (public studies + per-email
+grants) live in `src/cbioportal_mcp/study_authz/`, not in this directory, so
+neither `apply_sql.sh` nor the daily public clone ever applies them. See
+[`docs/study-filtering-design.md`](../docs/study-filtering-design.md).

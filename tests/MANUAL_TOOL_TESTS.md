@@ -1,6 +1,7 @@
 # cBioPortal MCP Server — Tool Test Suite
 
-A regression suite that exercises all **22 tools** plus the behavioural guardrails
+A regression suite that exercises the MCP tools (**26 tools** including the 4
+domain-tool helpers from `domain_tools.py`) plus the behavioural guardrails
 defined in your system prompt. Each test lists the question to paste, the tool(s)
 it should exercise, and explicit **pass criteria** so you're checking *behaviour*,
 not just "did a tool fire."
@@ -22,7 +23,7 @@ Coverage map:
 | Tool | Tests |
 |---|---|
 | `list_guides` | 1.1 |
-| `read_guide` | 1.2 (routing matrix, all 12 guides) |
+| `read_guide` | 1.2 (routing matrix, all 13 guides) |
 | `get_general_guide` | 1.3 |
 | `get_study_guide` | 1.4 |
 | `list_study_guides` | 1.5 |
@@ -56,7 +57,7 @@ Coverage map:
 **Pass:** Calls `list_guides()` and returns the URI + description list. Should *not*
 invent guides that aren't in the registry.
 
-### 1.2 — `read_guide` routing matrix (all 12 guides)
+### 1.2 — `read_guide` routing matrix (all 13 guides)
 
 The system prompt routes each question type to a specific guide. Run each row and
 confirm the **correct** guide URI is read *before* answering. This is really a test
@@ -76,6 +77,7 @@ of your routing table, so watch the trace for the URI, not the prose.
 | j | "Is TP53 mutation associated with worse survival in `brca_tcga_pan_can_atlas_2018`?" | `statistical-tests-guide` |
 | k | "How many BRAF **point mutations** are in `skcm_tcga_pan_can_atlas_2018`?" | `common-pitfalls` (pitfall #16) |
 | l | "OncoPrint of all EGFR mutations except T790M and L858R in `luad_tcga_pan_can_atlas_2018`" | `oql-guide` |
+| m | "Which genes have germline BRCA1/BRCA2 variants in `msk_chord_2024`?" | `germline-guide` |
 
 **Pass:** Each question reads the mapped guide *before* the first data query. Fail if
 it answers from general knowledge, or reads `mutation-frequency-guide` for a

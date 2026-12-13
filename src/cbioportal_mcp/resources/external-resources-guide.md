@@ -1,12 +1,12 @@
 # External Resources Guide
 
-Use this guide when the user asks about data that may be linked from cBioPortal rather than stored directly in molecular or clinical tables.
+Use this guide for data linked from cBioPortal rather than stored in molecular or clinical tables.
 
 ## Routing Triggers
 
 Read this guide before answering or refusing questions that mention:
 
-- imaging, radiology, CT, MRI, pathology slides, histology, Minerva, viewer
+- imaging, radiology, CT, MRI, H&E or pathology slides, histology, Minerva, viewer
 - external portal, external resource, image data, spatial data
 - HTAN studies or study-specific linked viewers
 
@@ -15,15 +15,33 @@ Read this guide before answering or refusing questions that mention:
 Do not say cBioPortal has no imaging or external-resource data until you have checked:
 
 - `resource_definition`
-- `resource_study`
-- `resource_sample`
-- `resource_patient`
+- `resource` (filter `resource_scope` for `STUDY`, `SAMPLE`, or `PATIENT`)
 
 cBioPortal may store links to external viewers or portals even when it does not store raw images.
 
+## Which Studies Have Imaging Data
+
+For "which studies have imaging / H&E or pathology slides / CT" or "how many samples have images", read `cancer_study.resource_sample_counts` — per-study sample counts keyed by resource display name, the same numbers as the portal's "Data type" filter. One query, no joins:
+
+```sql
+SELECT
+    cancer_study_identifier,
+    name,
+    resource_sample_counts['Slide Microscopy'] AS slide_microscopy_samples
+FROM cancer_study
+WHERE resource_sample_counts['Slide Microscopy'] > 0
+ORDER BY slide_microscopy_samples DESC;
+```
+
+List the resource names that exist with `SELECT DISTINCT arrayJoin(mapKeys(resource_sample_counts)) FROM cancer_study` (e.g. `'Slide Microscopy'`, `'Computed Tomography'`, `'Magnetic Resonance'`, `'H&E Slide'`, `'MxIF Image'`).
+
+The map counts sample- and patient-level resources only. For study-level links (`resource` with `resource_scope = 'STUDY'`) and for the URLs themselves, use the queries below.
+
+`resource.sample_id` and `resource.patient_id` are nullable stable string IDs within the study (`cancer_study_identifier`); they are not internal numeric IDs. To join them to `sample_derived` or `clinical_data_derived`, build the unique id: `sample_unique_id = concat(r.cancer_study_identifier, '_', r.sample_id)` (patients: `patient_unique_id` the same way). Resource definitions also belong to a study.
+
 ## Discovery Query
 
-Start with table and column validation, then use this pattern:
+Validate table and column names, then search across all scopes:
 
 ```sql
 SELECT
@@ -31,47 +49,21 @@ SELECT
     rd.display_name,
     rd.description,
     rd.resource_type,
-    rs.cancer_study_identifier,
-    rs.url
-FROM resource_study rs
+    r.cancer_study_identifier,
+    r.resource_scope,
+    r.sample_id,
+    r.patient_id,
+    r.url
+FROM resource r
 JOIN resource_definition rd
-    ON rs.resource_id = rd.resource_id
-WHERE lower(rd.display_name) LIKE '%minerva%'
-   OR lower(rd.description) LIKE '%minerva%'
-   OR lower(rd.display_name) LIKE '%image%'
-   OR lower(rd.description) LIKE '%image%'
-   OR lower(rd.display_name) LIKE '%pathology%'
-   OR lower(rd.description) LIKE '%pathology%'
-   OR lower(rd.display_name) LIKE '%histology%'
-   OR lower(rd.description) LIKE '%histology%'
-ORDER BY rs.cancer_study_identifier, rd.display_name
+    ON r.resource_id = rd.resource_id AND r.cancer_study_identifier = rd.cancer_study_identifier
+WHERE match(lower(concat(rd.display_name, ' ', ifNull(rd.description, ''))),
+            'minerva|image|pathology|histology|slide|h&e')
+ORDER BY r.cancer_study_identifier, rd.display_name
 LIMIT 100;
 ```
 
-If no study-level rows appear, check sample- and patient-level resource links:
-
-```sql
-SELECT
-    rd.resource_id,
-    rd.display_name,
-    rd.description,
-    rs.cancer_study_identifier,
-    rs.sample_unique_id,
-    rs.url
-FROM resource_sample rs
-JOIN resource_definition rd
-    ON rs.resource_id = rd.resource_id
-WHERE lower(rd.display_name) LIKE '%minerva%'
-   OR lower(rd.description) LIKE '%minerva%'
-   OR lower(rd.display_name) LIKE '%image%'
-   OR lower(rd.description) LIKE '%image%'
-   OR lower(rd.display_name) LIKE '%pathology%'
-   OR lower(rd.description) LIKE '%pathology%'
-   OR lower(rd.display_name) LIKE '%histology%'
-   OR lower(rd.description) LIKE '%histology%'
-ORDER BY rs.cancer_study_identifier, rd.display_name
-LIMIT 100;
-```
+To restrict scope, add `AND r.resource_scope = 'STUDY'` or `AND r.resource_scope IN ('SAMPLE', 'PATIENT')`. To search for other resources, extend the pattern (e.g. `|mxif`).
 
 ## Answer Pattern
 
@@ -81,7 +73,7 @@ If links exist:
 
 If links do not exist:
 
-> I checked the cBioPortal external-resource tables (`resource_definition`, `resource_study`, `resource_sample`, and `resource_patient`) and did not find matching imaging or viewer links in this deployment.
+> I checked the cBioPortal external-resource tables (`resource_definition` and `resource`) and did not find matching imaging or viewer links in this deployment.
 
 ## Do Not
 

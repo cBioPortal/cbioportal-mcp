@@ -285,14 +285,14 @@ def test_binning_is_applied_per_group(monkeypatch):
 
 
 def test_survival_curve_bad_study_id():
-    out = server.survival_curve("bad id!")
+    out = server.survival_curve.fn.__wrapped__("bad id!")
     assert "error" in out
     assert out["groups"] == []
     assert out["endpoint"] == "OS"
 
 
 def test_survival_curve_bad_endpoint():
-    out = server.survival_curve("valid_study", endpoint="ZZZ")
+    out = server.survival_curve.fn.__wrapped__("valid_study", endpoint="ZZZ")
     assert "error" in out
     assert out["groups"] == []
     assert out["endpoint"] == "ZZZ"
@@ -300,6 +300,6 @@ def test_survival_curve_bad_endpoint():
 
 def test_survival_curve_happy_path(monkeypatch):
     monkeypatch.setattr(server, "run_select_query", _make_fake(SIX))
-    out = server.survival_curve("valid_study")
+    out = server.survival_curve.fn.__wrapped__("valid_study")
     assert "error" not in out
     assert out["groups"][0]["n_patients"] == 6

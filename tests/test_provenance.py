@@ -84,10 +84,10 @@ def _setup(monkeypatch, **kwargs):
 
 # Each entry calls one data-app tool over the same fake study.
 TOOL_CALLS = {
-    "survival_curve": lambda: server.survival_curve(study_id=STUDY),
-    "oncoprint": lambda: server.oncoprint(study_id=STUDY, genes=["TP53", "KRAS"]),
-    "mutation_diagram": lambda: server.mutation_diagram(study_id=STUDY, gene="TP53"),
-    "alteration_cooccurrence": lambda: server.alteration_cooccurrence(
+    "survival_curve": lambda: server.survival_curve.fn.__wrapped__(study_id=STUDY),
+    "oncoprint": lambda: server.oncoprint.fn.__wrapped__(study_id=STUDY, genes=["TP53", "KRAS"]),
+    "mutation_diagram": lambda: server.mutation_diagram.fn.__wrapped__(study_id=STUDY, gene="TP53"),
+    "alteration_cooccurrence": lambda: server.alteration_cooccurrence.fn.__wrapped__(
         study_id=STUDY, genes=["TP53", "KRAS"]
     ),
 }
@@ -133,7 +133,9 @@ def test_provenance_reports_the_server_version(_db, tool):
 
 def test_provenance_carries_sql_strings_only(_db):
     """SQL only, never result rows -- provenance must not bloat the payload."""
-    queries = server.oncoprint(study_id=STUDY, genes=["TP53", "KRAS"])["provenance"]["queries"]
+    queries = server.oncoprint.fn.__wrapped__(study_id=STUDY, genes=["TP53", "KRAS"])["provenance"][
+        "queries"
+    ]
 
     assert all(q.lstrip().startswith("SELECT") for q in queries)
     # A row that leaked into the block would show up as its sample id; the SQL
@@ -147,9 +149,9 @@ def test_provenance_carries_sql_strings_only(_db):
 def test_provenance_does_not_accumulate_across_calls(monkeypatch):
     executed = _setup(monkeypatch, events=_events(), survival=_survival())
 
-    first = server.mutation_diagram(study_id=STUDY, gene="TP53")
+    first = server.mutation_diagram.fn.__wrapped__(study_id=STUDY, gene="TP53")
     n_first = len(executed)
-    second = server.mutation_diagram(study_id=STUDY, gene="TP53")
+    second = server.mutation_diagram.fn.__wrapped__(study_id=STUDY, gene="TP53")
 
     assert second["provenance"]["queries"] == executed[n_first:]
     assert len(second["provenance"]["queries"]) == len(first["provenance"]["queries"])
@@ -188,7 +190,7 @@ def test_error_payload_still_reports_the_queries_that_ran(monkeypatch):
     """A cohort filter matching nothing is exactly when the SQL is worth seeing."""
     executed = _setup(monkeypatch, events=_events(), survival=_survival())
 
-    payload = server.mutation_diagram(
+    payload = server.mutation_diagram.fn.__wrapped__(
         study_id=STUDY, gene="TP53", cohort={"CANCER_TYPE": ["Nonexistent Type"]}
     )
 
@@ -202,7 +204,7 @@ def test_validation_error_returns_before_any_query(monkeypatch):
     # reproduce; the error keeps the minimal contract shape.
     executed = _setup(monkeypatch)
 
-    payload = server.mutation_diagram(study_id="bad id!", gene="TP53")
+    payload = server.mutation_diagram.fn.__wrapped__(study_id="bad id!", gene="TP53")
 
     assert "error" in payload
     assert "provenance" not in payload

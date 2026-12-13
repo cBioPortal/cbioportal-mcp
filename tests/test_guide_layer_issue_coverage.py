@@ -38,6 +38,15 @@ def test_system_prompt_routes_to_targeted_guides():
     assert "Minerva" in prompt
 
 
+def test_system_prompt_routes_clinical_marker_status_to_attribute_guide():
+    prompt = server._load_resource("system-prompt.md")
+
+    assert "Clinical marker/status questions" in prompt
+    assert "HER2-negative" in prompt
+    assert "Do not infer marker status from molecular subtype" in prompt
+    assert "Query the Requested Attribute, Not a Proxy" in prompt
+
+
 def test_existing_guides_cover_open_issue_patterns():
     clinical = server._load_resource("clinical-data-guide.md")
     mutation = server._load_resource("mutation-frequency-guide.md")
@@ -83,3 +92,28 @@ def test_guides_and_prompt_route_cross_study_questions_to_the_tool():
     assert "## Same Cohort, Several Releases" in resolution
     assert "*_tcga_pan_can_atlas_2018" in prompt
     assert "never add counts across studies" in prompt
+
+
+def test_common_pitfalls_cover_ambiguous_acc_scope():
+    pitfalls = server._common_pitfalls_guide_text()
+
+    assert "AMBIGUOUS ACC / ADENOID CYSTIC CARCINOMA SCOPES" in pitfalls
+    assert "salivary gland adenoid cystic carcinoma (`ACYC`)" in pitfalls
+    assert "not every cancer abbreviated ACC" in pitfalls
+    assert "do not mix in breast/lung/adrenal ACC rows" in pitfalls
+
+
+def test_search_oncotree_matches_site_plus_histology_terms():
+    results = server.search_oncotree.fn.__wrapped__("salivary adenoid cystic carcinoma")
+
+    assert results[0]["code"] == "ACYC"
+    assert results[0]["mainType"] == "Salivary Gland Cancer"
+
+
+def test_common_pitfalls_cover_crc_sidedness_not_colon_vs_rectum():
+    pitfalls = server._common_pitfalls_guide_text()
+
+    assert "LEFT- VS RIGHT-SIDED COLORECTAL CANCER" in pitfalls
+    assert "not the same as colon vs rectum" in pitfalls
+    assert "I should not substitute colon-vs-rectum" in pitfalls
+    assert "subsite-level" in pitfalls

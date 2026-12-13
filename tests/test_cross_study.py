@@ -118,7 +118,7 @@ def _run(monkeypatch, gene="TP53", **kwargs):
     fake = kwargs.pop("fake", None) or _fake_db()
     fake_query, executed = fake
     monkeypatch.setattr(server, "run_select_query", fake_query)
-    payload = server.cross_study_alteration_frequency(gene, **kwargs)
+    payload = server.cross_study_alteration_frequency.fn.__wrapped__(gene, **kwargs)
     return payload, executed
 
 
@@ -526,20 +526,19 @@ def test_validation_errors_keep_the_contract_shape(monkeypatch, kwargs, fragment
 
 
 async def test_tool_is_registered():
-    tools = await server.mcp.list_tools()
-    names = {t.name for t in tools}
-    assert "cross_study_alteration_frequency" in names
+    tools = await server.mcp.get_tools()
+    assert "cross_study_alteration_frequency" in tools
 
 
 # --- UI wiring ---------------------------------------------------------------
 
 
 def test_forest_app_config():
-    cfg = ui.app_config(ui.FOREST_UI_URI)
-    assert cfg.resource_uri == ui.FOREST_UI_URI == "ui://cbioportal/forest"
-    assert cfg.visibility == ["model"]
+    meta = ui.tool_meta(ui.FOREST_UI_URI)
+    assert meta["ui"]["resourceUri"] == ui.FOREST_UI_URI == "ui://cbioportal/forest"
+    assert meta["ui"]["visibility"] == ["model"]
     # Self-contained widget: no network, so no CSP connect allowlist.
-    assert cfg.csp is None
+    assert ui.resource_meta() == {"ui": {"prefersBorder": True}}
 
 
 def test_forest_widget_html_loads():
@@ -557,10 +556,9 @@ async def test_tool_is_linked_to_the_forest_widget():
 
 
 async def test_forest_resource_is_registered():
-    resources = await server.mcp.list_resources()
-    by_uri = {str(r.uri): r for r in resources}
-    assert ui.FOREST_UI_URI in by_uri
-    assert by_uri[ui.FOREST_UI_URI].mime_type == "text/html;profile=mcp-app"
+    resources = await server.mcp.get_resources()
+    assert ui.FOREST_UI_URI in resources
+    assert resources[ui.FOREST_UI_URI].mime_type == "text/html;profile=mcp-app"
 
 
 def test_oncotree_resolves_legacy_codes_and_comma_names():

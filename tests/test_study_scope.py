@@ -66,13 +66,13 @@ def test_scope_errors(db, args, fragment):
 
 
 def test_study_set_name_passed_as_study_id_is_diagnosed_not_reported_as_zero(db):
-    out = server.mutation_diagram(study_id="pan_cancer_tcga", gene="BAP1")
+    out = server.mutation_diagram.fn.__wrapped__(study_id="pan_cancer_tcga", gene="BAP1")
     assert "is not a study id: it is a named study set (2 studies" in out["error"]
     assert "preference='pan_cancer_tcga'" in out["error"]
 
 
 def test_real_study_without_data_keeps_the_plain_message(db):
-    out = server.mutation_diagram(study_id="brca_tcga", gene="BAP1")
+    out = server.mutation_diagram.fn.__wrapped__(study_id="brca_tcga", gene="BAP1")
     assert "No mutations found for BAP1" in out["error"]
 
 
@@ -113,8 +113,9 @@ def test_cohort_block_describes_a_multi_study_scope(db):
 def test_every_data_app_accepts_studies_and_preference(db, tool, kwargs):
     import inspect
 
-    params = inspect.signature(tool).parameters
+    fn = tool.fn.__wrapped__
+    params = inspect.signature(fn).parameters
     assert params["study_id"].default is None
     assert params["studies"].default is None and params["preference"].default is None
-    out = tool(preference="no_such_set", **kwargs)
+    out = fn(preference="no_such_set", **kwargs)
     assert "Unknown preference 'no_such_set'" in out["error"]

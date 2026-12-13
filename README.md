@@ -40,12 +40,82 @@ export CLICKHOUSE_USER=your-username
 export CLICKHOUSE_PASSWORD=your-password
 export CLICKHOUSE_DATABASE=your-cbioportal-database  # see "Preparing the database" below
 export CLICKHOUSE_SECURE=true  # or false for insecure connections
-export CLICKHOUSE_MCP_SERVER_TRANSPORT=stdio # or http or sse
+# Access control: all four required, "off" for a public portal (see below).
+export CBIOPORTAL_MCP_STUDY_FILTERING=off
+export CBIOPORTAL_MCP_AUTH_ENFORCEMENT=off
+export CBIOPORTAL_MCP_AUTH_TEST_USERS=
+export CBIOPORTAL_MCP_PUBLIC_DB_CHECK=off
+export CLICKHOUSE_MCP_SERVER_TRANSPORT=http # default; or sse
+# Local stdio: set both of these.
+# export CLICKHOUSE_MCP_SERVER_TRANSPORT=stdio
+# export CBIOPORTAL_MCP_LOCAL_DEV=1
 # Optional: mount the HTTP endpoint under a sub-path (default: /mcp).
 # Set when reverse-proxied behind a prefix so trailing-slash redirects
 # include it, e.g. /db/mcp when served at https://host/db/mcp.
 # export CLICKHOUSE_MCP_HTTP_PATH=/db/mcp
+# Optional: the http transport is stateless by default (no MCP session IDs, so a
+# restart can't strand open client sessions). Set to false to keep sessions.
+# export CLICKHOUSE_MCP_STATELESS_HTTP=false
+# Optional: how long table lists, column descriptions, and generated study
+# guides are cached in-process (default: 3600; 0 disables the cache).
+# export CBIOPORTAL_MCP_METADATA_CACHE_TTL_SECONDS=3600
+# Optional: most ClickHouse queries one server process runs at once, across
+# concurrent tool calls (default: 4). Sets mcp-clickhouse's query pool
+# (CLICKHOUSE_MCP_MAX_WORKERS, which it overrides); may also be set in the .env
+# mcp-clickhouse loads. A query waiting for a free slot counts against
+# CLICKHOUSE_MCP_QUERY_TIMEOUT, so a saturated pool yields a timeout error
+# rather than a hung request. If mcp_clickhouse is imported before
+# cbioportal_mcp with a different pool size, the server refuses to start.
+# export CBIOPORTAL_MCP_MAX_CONCURRENT_QUERIES=4
+# Optional: log format. Over http/sse with stdout not a terminal (containers),
+# logs are one JSON object per line on stdout, with the level in `level`, so
+# collectors such as Datadog read it and keep tracebacks in one record.
+# Otherwise they are text on stderr (stdio needs stdout for the protocol).
+# export CBIOPORTAL_MCP_LOG_FORMAT=json   # or text
 ```
+
+### Access control
+
+The four `CBIOPORTAL_MCP_*` switches above choose between:
+
+- **off**: no extra checks. Every current deployment runs this way.
+- **public-database check**: refuse to serve study data if the database contains private studies.
+- **study filtering**: each user sees public studies plus those granted to their email, enforced by ClickHouse row policies. Needs login (Google OAuth and/or the LibreChat bridge).
+
+They have no defaults over HTTP: a missing or misspelled value refuses startup. If a check fails at startup, the server keeps running but blocks study data; `GET /health` reports `study_data_available` and a `reason`.
+
+Details: [docs/access-control.md](docs/access-control.md) (switches, login, health), [docs/study-filtering-setup.md](docs/study-filtering-setup.md) (setting up filtering), [docs/study-filtering-design.md](docs/study-filtering-design.md) (how the row policies work).
+
+### Datadog Tool Metrics
+
+The server emits one OpenTelemetry span per MCP tool call and can also emit
+DogStatsD metrics for dashboard-level aggregates:
+
+| Metric | Type | Purpose |
+|---|---|---|
+| `cbioportal_mcp.tool.calls` | counter | Tool-call volume by `tool`, `success`, `client_kind`, and `client_name` |
+| `cbioportal_mcp.tool.duration_ms` | distribution | Tool latency, including p50/p95/p99 by tool |
+| `cbioportal_mcp.tool.errors` | counter | Tool-call failures by tool/client |
+
+DogStatsD metrics are enabled by default when `DD_AGENT_HOST` or
+`DD_DOGSTATSD_HOST` is configured:
+
+```bash
+export DD_AGENT_HOST=<datadog-agent-host>
+# Optional overrides:
+export DD_DOGSTATSD_HOST=<dogstatsd-host>
+export DD_DOGSTATSD_PORT=8125
+export DD_SERVICE=cbioportal-mcp
+export DD_ENV=prod
+export CBIOPORTAL_MCP_DD_METRICS_ENABLED=true
+export CBIOPORTAL_MCP_DD_METRIC_PREFIX=cbioportal_mcp
+```
+
+Set `CBIOPORTAL_MCP_DD_METRICS_ENABLED=false` to disable DogStatsD metrics.
+The checked-in dashboard definition at
+[`datadog/cbioagent-tool-metrics-dashboard.json`](datadog/cbioagent-tool-metrics-dashboard.json)
+can be imported into Datadog or used as the source for updating the existing
+cBioAgent dashboard.
 
 ## Preparing the database
 
@@ -76,7 +146,8 @@ To connect to the MCP server and see requests and replies, use MCP Inspector.
 You can run it with:
 
 ```bash
-fastmcp dev inspector src/cbioportal_mcp/server.py
+CBIOPORTAL_MCP_STUDY_FILTERING=off CBIOPORTAL_MCP_LOCAL_DEV=1 \
+  CLICKHOUSE_MCP_SERVER_TRANSPORT=stdio fastmcp dev inspector src/cbioportal_mcp/server.py
 ```
 
 ### Running the Server
@@ -94,7 +165,9 @@ cbioportal-mcp
 ```bash
 # Build the image
 docker build -t cbioportal-mcp -f docker/Dockerfile .
-docker run -i -p 8000:8000 cbioportal-mcp
+docker run -p 8000:8000 -e CBIOPORTAL_MCP_STUDY_FILTERING=off \
+  -e CBIOPORTAL_MCP_AUTH_ENFORCEMENT=off -e CBIOPORTAL_MCP_AUTH_TEST_USERS= \
+  -e CBIOPORTAL_MCP_PUBLIC_DB_CHECK=off cbioportal-mcp
 ```
 
 ### Running tests
@@ -104,13 +177,20 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The statistical modules, OQL parser, data apps, charts, guides, and MCP Apps UI wiring are covered
+The statistical modules, OQL parser, data apps, charts, guides, study access control, and MCP Apps UI wiring are covered
 by DB-free unit tests in [`tests/`](tests/) (live ClickHouse tests skip automatically unless
 `CLICKHOUSE_HOST` is configured).
 
+### Chat eval (CI)
+
+PRs that change the server also run a behavioral eval: an LLM agent answers a fixed question set through this
+PR's image and through `cbioportal/mcp:latest`, and the check fails if the answers got worse. See
+[docs/chat-eval.md](docs/chat-eval.md) for what it measures and the repository secrets it needs
+(`CLICKHOUSE_*`, and `ANTHROPIC_API_KEY` or an AWS role for Bedrock via OIDC).
+
 ## License
 
-MIT License - see LICENSE file for details.
+Apache License 2.0 - see [LICENSE](LICENSE) for details.
 
 ## Related Projects
 

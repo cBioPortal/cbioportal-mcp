@@ -10,6 +10,8 @@ from _fakedb import FakeDB
 
 from cbioportal_mcp import server
 
+_survival_curve = server.survival_curve.fn.__wrapped__
+
 STUDY = "pan_study"
 
 
@@ -42,7 +44,7 @@ def test_co_mutation_group_versus_single_mutation_group(db):
     for i in (4, 5, 6, 7, 8, 9):
         db.add_mutation(s[i - 1], "KRAS", "G12D")
 
-    p = server.survival_curve(
+    p = _survival_curve(
         study_id=STUDY,
         groups=[
             {"name": "TP53+KRAS", "altered": ["TP53: MUT", "KRAS: MUT"]},
@@ -72,7 +74,7 @@ def test_codon_range_arms_and_wild_type_are_disjoint(db):
     db.add_mutation(s[3], "TP53", "R273H")  # also arm 2 -> overlaps, excluded
     db.add_mutation(s[4], "TP53", "NA", "Splice_Region")  # no codon: in no arm
 
-    p = server.survival_curve(
+    p = _survival_curve(
         study_id=STUDY,
         groups=[
             {"name": "codons 1-40", "altered": "TP53: MUT = (1-40)"},
@@ -95,7 +97,7 @@ def test_unaltered_requires_the_gene_to_be_profiled(db):
     off_panel = db.add_sample(STUDY, "s7", patient="p7", wes=False, panel_genes={"KRAS"})
     db.add_survival(off_panel, 70.0, True)
 
-    p = server.survival_curve(
+    p = _survival_curve(
         study_id=STUDY,
         groups=[
             {"name": "mutant", "altered": "TP53: MUT"},
@@ -121,13 +123,13 @@ def test_unaltered_requires_the_gene_to_be_profiled(db):
 )
 def test_invalid_group_definitions_are_rejected(db, groups, fragment):
     _cohort(db, n=4)
-    p = server.survival_curve(study_id=STUDY, groups=groups)
+    p = _survival_curve(study_id=STUDY, groups=groups)
     assert fragment in p["error"]
 
 
 def test_only_one_grouping_at_a_time(db):
     _cohort(db, n=4)
-    p = server.survival_curve(
+    p = _survival_curve(
         study_id=STUDY, group_by_gene="TP53", groups=[{"altered": "TP53"}, {"altered": "KRAS"}]
     )
     assert "one grouping at a time" in p["error"]
@@ -135,14 +137,14 @@ def test_only_one_grouping_at_a_time(db):
 
 def test_group_by_gene_with_several_genes_points_to_groups(db):
     _cohort(db, n=4)
-    p = server.survival_curve(study_id=STUDY, group_by_gene="TP53 KRAS")
+    p = _survival_curve(study_id=STUDY, group_by_gene="TP53 KRAS")
     assert "use groups=[...]" in p["error"]
 
 
 def test_driver_condition_is_refused_without_annotations(db):
     s = _cohort(db, n=4)
     db.add_mutation(s[0], "TP53", "R175H")
-    p = server.survival_curve(
+    p = _survival_curve(
         study_id=STUDY,
         groups=[{"altered": "TP53: MUT_DRIVER"}, {"unaltered": "TP53: MUT"}],
     )
@@ -156,7 +158,7 @@ def test_stratified_logrank_is_the_headline_when_stratify_by_is_given(db):
     s = _cohort(db)
     for i in (1, 3, 5, 7, 9, 11):
         db.add_mutation(s[i - 1], "KRAS", "G12D")
-    p = server.survival_curve(study_id=STUDY, group_by_gene="KRAS", stratify_by="CANCER_TYPE")
+    p = _survival_curve(study_id=STUDY, group_by_gene="KRAS", stratify_by="CANCER_TYPE")
 
     assert p["stats"]["test"] == "stratified log-rank"
     assert p["stats_unstratified"]["test"] == "log-rank"
@@ -169,9 +171,9 @@ def test_unstratified_comparison_across_cancer_types_warns(db):
     s = _cohort(db)
     for i in (1, 2, 3):
         db.add_mutation(s[i - 1], "KRAS", "G12D")
-    p = server.survival_curve(study_id=STUDY, group_by_gene="KRAS", cohort={"SEX": ["x"]})
+    p = _survival_curve(study_id=STUDY, group_by_gene="KRAS", cohort={"SEX": ["x"]})
     assert "Cohort filter matched no" in p["error"]  # SEX absent: an honest error
-    p = server.survival_curve(study_id=STUDY, group_by_gene="KRAS")
+    p = _survival_curve(study_id=STUDY, group_by_gene="KRAS")
     assert p["stratification"] is None
     assert any("NOT adjusted for cancer type" in w for w in p["warnings"])
 
@@ -182,7 +184,7 @@ def test_patients_without_a_stratum_value_are_excluded_everywhere(db):
     db.add_survival(extra, 5.0, True)
     for sid in s[:4]:
         db.add_mutation(sid, "TP53", "R175H")
-    p = server.survival_curve(study_id=STUDY, group_by_gene="TP53", stratify_by="CANCER_TYPE")
+    p = _survival_curve(study_id=STUDY, group_by_gene="TP53", stratify_by="CANCER_TYPE")
     assert sum(g["n_patients"] for g in p["groups"]) == 8
     assert p["cohort"]["n_patients"] == 8
     assert any("without a CANCER_TYPE value" in w for w in p["warnings"])
@@ -195,9 +197,7 @@ def test_stratify_by_study_uses_the_study_of_each_patient(db, monkeypatch):
         db.add_survival(sid, 15.0 * (i + 1), True)
     db.add_mutation(s[0], "TP53", "R175H")
     db.add_mutation(other[0], "TP53", "R175H")
-    p = server.survival_curve(
-        studies=[STUDY, "second_study"], group_by_gene="TP53", stratify_by="study"
-    )
+    p = _survival_curve(studies=[STUDY, "second_study"], group_by_gene="TP53", stratify_by="study")
     assert p["stratification"]["by"] == "STUDY" and p["stratification"]["n_strata"] == 2
     assert p["scope"]["n_studies"] == 2 and p["study_id"] is None
 
@@ -212,7 +212,7 @@ def test_expression_quartiles_within_the_study(db):
     for i, sid in enumerate(s, start=1):
         db.add_expression(sid, "EGFR", float(i * 100), "rna_seq_v2_mrna")
 
-    p = server.survival_curve(
+    p = _survival_curve(
         study_id=STUDY, group_by_expression={"gene": "EGFR", "split": "top_vs_bottom_quartile"}
     )
 
@@ -226,7 +226,7 @@ def test_expression_quartiles_within_the_study(db):
 
 def test_expression_profile_must_exist(db):
     _cohort(db, n=4)
-    p = server.survival_curve(study_id=STUDY, group_by_expression={"gene": "EGFR"})
+    p = _survival_curve(study_id=STUDY, group_by_expression={"gene": "EGFR"})
     assert "expression grouping is not possible" in p["error"]
 
 
@@ -241,5 +241,5 @@ def test_expression_profile_must_exist(db):
 )
 def test_expression_grouping_validation(db, spec, fragment):
     _cohort(db, n=4)
-    p = server.survival_curve(study_id=STUDY, group_by_expression=spec)
+    p = _survival_curve(study_id=STUDY, group_by_expression=spec)
     assert fragment in p["error"]

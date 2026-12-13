@@ -7,7 +7,7 @@ This guide ensures the correct statistical test is selected before performing an
 
 HARD RULES — NEVER FABRICATE A STATISTIC
 ----------------------------------------
-ClickHouse cannot run statistical tests — but **this MCP server can**, for the cases in the routing table below. So the rule is not "never produce a statistic", it is:
+Don't run ad-hoc statistical tests in SQL or by hand — **call the MCP tool that computes it** from the routing table below, and hand off to cBioPortal Group Comparison / R / Python for anything no tool covers:
 
 > **Never compute a statistic yourself. Call the tool that computes it. Hand off to cBioPortal Group Comparison / R / Python only when no tool covers the case.**
 
@@ -45,10 +45,11 @@ A cohort that mixes tumour types (a pan-cancer registry, `preference="pan_cancer
    - cohort A vs cohort B alteration frequency within one study (or genome-wide: "which genes are enriched in TP53 wild-type tumours") → call `alteration_enrichment` and report `genes[].p_value` / `q_value` with both groups' counts.
    - the same comparisons adjusted for tumour type → the tool above with `stratify_by="CANCER_TYPE"`; report the payload's `stratification`.
    - **anything else** — Wilcoxon / Mann-Whitney, t-test, ANOVA, Kruskal-Wallis, general chi-squared — no tool computes it. Answer: *"I can't compute that here — here is the 2x2 contingency table (or group statistics). Run it in cBioPortal's Group Comparison tab, in R with `fisher.test(...)` / `wilcox.test(...)`, or in Python with `scipy.stats.fisher_exact(...)` / `mannwhitneyu(...)`."*
-2. **Never claim mutual exclusivity (or co-occurrence) from a contingency table alone.** A 2x2 table is not a test. Call `alteration_cooccurrence`, which runs the two-sided Fisher's exact test and returns the direction (`tendency`, plus the sign of `log2_odds_ratio`) and the BH-corrected q-value. Do not hand-roll the test in SQL, and do not eyeball the counts. If the pair is outside that tool's scope, present the table and stop.
+2. **Never claim mutual exclusivity (or co-occurrence) from a contingency table alone.** A 2x2 table is not a test. Call `alteration_cooccurrence`, which runs the two-sided Fisher's exact test and returns the direction (`tendency`, plus the sign of `log2_odds_ratio`) and the BH-corrected q-value. Descriptive phrasing is also a claim: "largely/mostly mutually exclusive", "rarely co-occur", "tend to co-occur" are forbidden without calling the tool. Do not hand-roll the test in SQL, and do not eyeball the counts. If the pair is outside that tool's scope, present the table and stop.
 3. **Never report a "median" that came from `AVG(...)` or any non-median aggregate.** "Median" and "mean" are different statistics; for skewed clinical distributions (especially survival) they differ substantially. Use ClickHouse's `quantile(0.5)(...)` for an actual median of a non-censored attribute, and label arithmetic averages as "mean", never "median". For survival specifically, neither aggregate is valid — see rule 5.
 4. **Never report a hazard ratio, risk ratio, or relative risk.** These require regression / model fitting that neither ClickHouse nor this server does — there is no tool, so the answer is a refusal plus a handoff, every time. The only odds ratios you may report are `pairs[].log2_odds_ratio` from `alteration_cooccurrence` and `genes[].log2_odds_ratio` from `alteration_enrichment`, and only as those tools returned them.
 5. **Never report median overall survival from `AVG(OS_MONTHS)` or even `quantile(0.5)(OS_MONTHS)`.** Median OS requires Kaplan-Meier estimation, which handles censoring (`OS_STATUS = 0:LIVING` means the event hasn't happened yet). Naive medians/means over `OS_MONTHS` ignore censoring and are systematically wrong. **First option: call `survival_curve`** and report `groups[].median_survival` — that is the KM estimate. Only if the study or endpoint isn't supported, fall back to returning the raw `(OS_MONTHS, OS_STATUS)` pairs (or descriptive counts: N events, N censored, follow-up range) and telling the user to run KM in R (`survival::survfit`) or Python (`lifelines.KaplanMeierFitter`), or use cBioPortal's Survival comparison.
+6. **Never compute a test "by hand" or "approximately"**, even from correct counts, and even when the user says they can't run R or Python. Mental hypergeometric sums, odds ratios and BH q-values are still statistics no tool produced. If a server tool covers the test, call it; otherwise point to cBioPortal's Group Comparison tab (no code needed).
 
 If a tool covers the request, call it — refusing a statistic the server can compute is as wrong as fabricating one. If none does, respond with the appropriate handoff template from the "Approved Response Templates" section below and do not produce the number.
 
@@ -80,12 +81,20 @@ Decision Matrix
 | 2 | Fisher's exact test (two-tailed) | Standard for 2x2 contingency tables. Use altered vs. not-altered counts per group. |
 | 3+ | Chi-squared test | For larger contingency tables. Requires expected cell counts >= 5; note limitation if not met. |
 
-### Clinical Numeric Data (age, tumor size, TMB, etc. — uncensored; for survival times use Kaplan-Meier / `survival_curve`)
+### Clinical Numeric Data (age, tumor size, TMB, etc. — NOT survival times; use `survival_curve` for survival)
 
 | Groups | Test | Notes |
 |--------|------|-------|
 | 2 | Wilcoxon rank-sum test (Mann-Whitney U) | Non-parametric. No normality assumption. Preferred for clinical data which often has skewed distributions. |
 | 3+ | Kruskal-Wallis test | Non-parametric extension of Wilcoxon for 3+ groups. |
+
+### Survival / Time-to-Event Data (OS, DFS, PFS, DSS: `*_MONTHS` + `*_STATUS`)
+
+| Groups | Test | Notes |
+|--------|------|-------|
+| Any | Kaplan-Meier + log-rank test | cBioPortal Group Comparison → Survival tab. Median survival comes from the KM curve (may be "not reached"). Hazard ratio requires Cox regression. |
+
+Never run Wilcoxon / t-test / Kruskal-Wallis on `*_MONTHS` and never compare raw medians/means of `*_MONTHS` — they ignore censoring. Survival times are a time-to-event pair, not a numeric attribute.
 
 ### Clinical Categorical Data (stage, grade, sample type, etc.)
 
@@ -238,6 +247,8 @@ Only if the study or endpoint isn't supported by `survival_curve`, fall back to:
 > - Follow-up range: min ... – max ... months
 >
 > Run KM in R (`survival::survfit(Surv(OS_MONTHS, OS_STATUS==\"1:DECEASED\") ~ group, data=...)`), Python (`lifelines.KaplanMeierFitter`), or cBioPortal's Survival comparison."
+>
+> If fewer than half of a group's patients have an event, add: "the KM median is likely not reached in this group." Never substitute a raw median.
 
 ### When asked whether results were adjusted for tumour type
 > "The p-values I reported earlier were **not** adjusted for tumour type — that run pooled [n] cancer types (its `stratification` was null). I've re-run `alteration_cooccurrence` with `stratify_by="CANCER_TYPE"`: [pair] is now [tendency], stratified [test] p = [pairs[].p_value], q = [pairs[].q_value] (crude p was [pairs[].crude.p_value])."
@@ -263,7 +274,9 @@ Wilcoxon / Mann-Whitney, t-test, ANOVA, Kruskal-Wallis, general chi-squared:
 > "I can't give you a hazard ratio — that needs Cox proportional-hazards regression, which neither ClickHouse nor this server runs, and I won't estimate one from the curves. What I can give you is the Kaplan-Meier comparison from `survival_curve`: log-rank p = [...], median OS per group [...]. For the HR, fit the model in R (`survival::coxph(Surv(OS_MONTHS, event) ~ group)`) or Python (`lifelines.CoxPHFitter`)."
 
 ### When asked to compare "aggressiveness" / "outcome" between cohorts
-> "'Aggressive' could mean shorter OS, higher metastasis rate, higher grade/stage, higher TMB, or specific molecular features. Which would you like to compare? I'll pull the raw values and tell you which test applies."
+> "'Aggressive' could mean shorter OS, higher metastasis rate, higher grade/stage, higher TMB, or specific molecular features. Which would you like to compare? I'll pull the raw values and tell you which test applies. If you mean survival (OS/PFS/DFS), that comparison needs Kaplan-Meier + log-rank — cBioPortal Group Comparison → Survival, or R `survival::survfit` / Python `lifelines` — and I'll give you the per-group N / events / censored summary."
+
+Never answer a survival or outcome comparison from background knowledge: query the cohort's `*_MONTHS`/`*_STATUS` summary and give the KM handoff.
 
 ### Forbidden Shapes (do not produce these outputs)
 
@@ -272,6 +285,10 @@ Wilcoxon / Mann-Whitney, t-test, ANOVA, Kruskal-Wallis, general chi-squared:
 - ❌ "KRAS G12C is more aggressive than G12D (median OS 18 vs 25 months)." (KM not run, "aggressive" not clarified)
 - ❌ "Hazard ratio for EGFR-mutant vs wild-type LUAD is 0.67."  (regression not run — and no tool runs it)
 - ❌ "The p-value is approximately 0.03." (no test was run)
+- ❌ "Fisher's exact, computed by hand: p = 0.006, q = 0.046." (no tool ran the test)
+- ❌ "BRCA-mutant patients had median OS 41.0 vs 33.0 months." (raw `median()` of `OS_MONTHS`, censoring ignored)
+- ❌ "Use a Wilcoxon test on OS_MONTHS." (survival needs KM + log-rank)
+- ❌ "TP53 and KRAS mutations are largely mutually exclusive." (descriptive claim, no test run)
 - ❌ "Based on the contingency table, there is significant enrichment." (no test was run)
 - ❌ "TP53 is mutated in 45.8% of lung adenocarcinomas (2,990 / 6,523 across MSK-CHORD and TCGA)." (a SUM/SUM across studies — a pooled frequency is `cross_study_alteration_frequency`'s random-effects estimate, reported with its CI and I²)
 - ❌ "MSK-CHORD (45%) and TCGA (52%) differ significantly." (no `difference_test` behind it)

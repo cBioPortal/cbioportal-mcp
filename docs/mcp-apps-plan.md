@@ -62,16 +62,13 @@
   pure-Python (no scipy, mirroring Phase 1's KM/log-rank). Profiling caveat: the universe uses
   mutation (MUTATION_EXTENDED) coverage, same as the OncoPrint.
 
-> **fastmcp ↔ mcp_clickhouse import fix (Phase 2):** `import cbioportal_mcp.server` was failing
-> because the pinned `fastmcp==3.3.1` (required for MCP Apps) rejects the `dependencies=` kwarg that
-> `mcp_clickhouse==0.1.11` passes at import — and no published `mcp_clickhouse` supports fastmcp 3.x
-> (0.4.0 still requires `fastmcp<3`), so upgrading is not an option. **Fixed** by
-> `src/cbioportal_mcp/_compat.py` (`patch_fastmcp_removed_kwargs`), applied at the top of the package
-> `__init__`, which strips the removed kwarg from `FastMCP(...)` before `mcp_clickhouse` is imported.
-> Safe because the server only uses mcp_clickhouse's plain query helpers
-> (`execute_query`/`run_select_query`), which never touch its FastMCP instance. The DB-free tests
-> exercise this real import path (no stub). Python ≥3.10 is supported (`server.py` and `ui.py` fall
-> back to `importlib.abc.Traversable` on 3.10).
+> **FastMCP 2.14.x wire-compat update (after merging `main`):** Rather than pinning `fastmcp==3.3.1`
+> with `_compat.py` (which conflicted with `main`'s `mcp-clickhouse==0.5.0`, OAuth, study-authz, and
+> concurrency stack), the server stays on `fastmcp>=2.14.0,<3.0.0` (`2.14.7` in `uv.lock`, which
+> natively accepts `text/html;profile=mcp-app` and `meta=` on tools/resources). `src/cbioportal_mcp/ui.py`
+> provides `tool_meta()`, `resource_meta()`, and `enable_mcp_apps(mcp)` to advertise
+> `capabilities.extensions["io.modelcontextprotocol/ui"]` and forward resource `_meta.ui` (including
+> CSP `connectDomains`) onto `resources/read` content items. `_compat.py` has been removed.
 
 ### Key finding — FastMCP ships native MCP Apps support
 

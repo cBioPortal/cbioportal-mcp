@@ -413,7 +413,7 @@ class FakeDB:
 
     def _q_mutation_panel_gene_coverage(self, q: str) -> list[dict]:
         wes, panel = self._profiled_in_scope(q)
-        genes = self._in_list(q, "hugo_gene_symbol") or []
+        genes = self._in_list(q, "hugo_gene_symbol") or self._in_list(q, "gene") or []
         if "UNION ALL" in q and "patient_unique_id" in q:  # profiled patients
             rows = [
                 {"patient_unique_id": self.samples[s]["patient_unique_id"], "gene": g}

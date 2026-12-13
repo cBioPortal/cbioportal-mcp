@@ -262,24 +262,24 @@ def test_line_payload_invalid_raises(series):
 
 
 def test_pie_chart_tool_error_and_happy_path():
-    err = server.pie_chart([])
+    err = server.pie_chart.fn([])
     assert err["error"] and err["kind"] == "pie" and err["slices"] == []
-    ok = server.pie_chart([{"label": "a", "value": 1}])
+    ok = server.pie_chart.fn([{"label": "a", "value": 1}])
     assert "error" not in ok and ok["kind"] == "pie"
 
 
 def test_bar_chart_tool_error_and_happy_path():
-    err = server.bar_chart(["a"], [{"name": "s", "values": [1]}], orientation="diagonal")
+    err = server.bar_chart.fn(["a"], [{"name": "s", "values": [1]}], orientation="diagonal")
     assert err["error"] and err["kind"] == "bar"
     assert err["categories"] == [] and err["series"] == []
-    ok = server.bar_chart(["a", "b"], [{"name": "s", "values": [1, 2]}])
+    ok = server.bar_chart.fn(["a", "b"], [{"name": "s", "values": [1, 2]}])
     assert "error" not in ok and ok["kind"] == "bar"
 
 
 def test_line_chart_tool_error_and_happy_path():
-    err = server.line_chart([])
+    err = server.line_chart.fn([])
     assert err["error"] and err["kind"] == "line" and err["series"] == []
-    ok = server.line_chart([{"name": "s", "y": [1, 2, 3]}])
+    ok = server.line_chart.fn([{"name": "s", "y": [1, 2, 3]}])
     assert "error" not in ok and ok["kind"] == "line"
 
 
@@ -295,11 +295,11 @@ def test_charts_widget_html_loads():
 def test_chart_validation_edge_cases():
     assert server._safe_color("rgba(255, 0, 0, 1.0)") == "rgba(255, 0, 0, 1.0)"
     assert server._safe_color("#fff;background:url(x)") is None
-    bad_orient = server.bar_chart(["a"], [{"name": "s", "values": [1]}], orientation=123)
+    bad_orient = server.bar_chart.fn(["a"], [{"name": "s", "values": [1]}], orientation=123)
     assert "orientation" in bad_orient["error"]
-    assert "list" in server.line_chart([{"name": "s", "y": [1, 2]}], x="bad")["error"]
-    trunc = server.line_chart([{"name": "s", "y": [1, 2]}], x=[1, 2, 3, 4])
+    assert "list" in server.line_chart.fn([{"name": "s", "y": [1, 2]}], x="bad")["error"]
+    trunc = server.line_chart.fn([{"name": "s", "y": [1, 2]}], x=[1, 2, 3, 4])
     assert any("truncated" in w for w in trunc["warnings"])
-    h_str = server.histogram_chart([1, 2, 3], reference_lines="mean")
+    h_str = server.histogram_chart.fn([1, 2, 3], reference_lines="mean")
     assert h_str["reference_lines"] == [{"label": "mean", "value": 2.0}]
-    assert "bins" in server.histogram_chart([1, 2, 3], bins=True)["error"]
+    assert "bins" in server.histogram_chart.fn([1, 2, 3], bins=True)["error"]

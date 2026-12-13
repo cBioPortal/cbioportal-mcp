@@ -46,7 +46,7 @@ themes.
 scope limits, covered/uncovered examples, template, forbidden shapes), `mutation-frequency-guide.md`
 ("Across named studies" section), `system-prompt.md`, `study-resolution-guide.md` ("Same Cohort,
 Several Releases"), `common-pitfalls.md`; manual tests 5.2 and 7.11; a guide-coverage test; and
-`sql/6-cross-study-views.sql` (`gene_alteration_counts_per_study`, with `SQL SECURITY INVOKER`),
+`sql/4-mutation-frequency-views.sql` (`gene_alteration_counts_per_study`, with `SQL SECURITY INVOKER`),
 whose body was verified live to reproduce the tool's counts. **Still open:** the live-host manual
 test (needs a host connected to a server running this branch) and the R `metafor` reference fixture.
 
@@ -460,7 +460,7 @@ NSCLC bucket, or if it hands the comparison off to R.
 |---|---|---|
 | **A — core** | `meta_stats.py` + tests; tool, SQL (§4), cancer-type resolution, overlap guard, payload, `_with_provenance`; `tests/test_cross_study.py`; live reconciliation checklist | unit suite green; the checklist in §8 matches |
 | **B — widget** | `frontend/forest/` → `resources/widgets/forest.html`; `ui.FOREST_UI_URI`; `?preview=1`; both themes verified in headless Chromium; `test_cross_study.py` asserts the `ui://` linkage like `test_cooccurrence.py` does | renders the LUAD example offline; tool `_meta["ui"]` points at the resource |
-| **C — routing** | guide / prompt edits (§7), `MANUAL_TOOL_TESTS.md`, guide-coverage tests; `sql/6-cross-study-views.sql` with `gene_alteration_counts_per_study(studies, gene, alteration, oncotree_codes)` for raw-SQL parity | the target prompt passes the manual test in a live host |
+| **C — routing** | guide / prompt edits (§7), `MANUAL_TOOL_TESTS.md`, guide-coverage tests; `sql/4-mutation-frequency-views.sql` (`gene_alteration_counts_per_study(studies, gene, alteration, oncotree_codes)`) for raw-SQL parity | the target prompt passes the manual test in a live host |
 | **Later** | multi-gene (`genes` list ≤ `MAX_ANALYSIS_GENES`, one forest panel per gene); "any alteration" multi-profile denominators; pairwise BH-corrected Fisher for k > 2; `studies` on `survival_curve` with study-stratified log-rank, reusing the same study-set resolver and overlap guard | — |
 
 ## 11. Risks, open questions, non-goals
