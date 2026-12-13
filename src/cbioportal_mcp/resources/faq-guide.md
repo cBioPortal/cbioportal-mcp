@@ -108,6 +108,28 @@ When asked how to add clinical or genomic data to cBioPortal, first ask whether 
 
 For public cBioPortal, point users to the cBioPortal data curation process and datahub formats. For private instances, explain that they need a valid study package with clinical, sample, molecular, and metadata files. For quick visualization without submission, mention cBioPortal standalone tools such as Mutation Mapper and OncoPrint when applicable.
 
+## OncoPrinter Input Errors
+
+An error that starts with `Genetic data input error on line N` comes from OncoPrinter (https://www.cbioportal.org/oncoprinter), not from the user's own code. Name the tool and give the format; don't ask which program produced it.
+
+Each line of the genetic data box is one of:
+
+| Columns | Content |
+|---|---|
+| 1 | `Sample` (a sample with no alterations) |
+| 4 | `Sample  Gene  Alteration  Type` |
+| 5 | the 4 columns plus `TrackName` |
+| 6 | `Sample  Chromosome  Start_Position  End_Position  Reference_Allele  Variant_Allele` |
+| 7 | the 6 columns with `Cancer_Type` after `Sample` |
+
+`Type` must be one of `MISSENSE`, `INFRAME`, `TRUNC`, `SPLICE`, `PROMOTER`, `OTHER` (mutations; add `_GERMLINE` or `_DRIVER`), `CNA` (Alteration `AMP`, `GAIN`, `HETLOSS`, `HOMDEL`), `EXP` or `PROT` (Alteration `HIGH`/`LOW`), or `FUSION`. `MUT`, `GERMLINE` or `DRIVER` alone is not a valid Type.
+
+A line containing a tab is split on tabs only; a line without tabs is split on any whitespace, so free text with spaces (`c.1-146C>T região promotora`) adds columns. Use tabs, and keep the Alteration a single token. A TERT promoter mutation is:
+
+```
+S115	TERT	c.1-146C>T	PROMOTER
+```
+
 ## Reference Genome
 
 The public cBioPortal largely uses **hg19/GRCh37**. However, some studies use **hg38/GRCh38**, including datasets sourced from the GDC (Genomic Data Commons).
