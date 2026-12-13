@@ -82,6 +82,8 @@ EXTRA_COLUMNS = {
         f"sample_count UInt64 DEFAULT {SAMPLES_PER_STUDY}",
     ],
     "genetic_profile": [
+        "generic_assay_type Nullable(String)",
+        "patient_level Nullable(Int32)",
         "datatype String DEFAULT 'MAF'",
         "genetic_alteration_type String DEFAULT 'MUTATION_EXTENDED'",
     ],
@@ -904,6 +906,10 @@ DOMAIN_CALLS = {
     ),
     "get_top_altered_genes": lambda s: ("get_top_altered_genes", {"study_id": s}),
     "get_profiled_counts": lambda s: ("get_profiled_counts", {"study_id": s}),
+    "get_chromosome_arm_counts": lambda s: (
+        "get_chromosome_arm_counts",
+        {"arm": "12p", "study_id": s},
+    ),
 }
 
 

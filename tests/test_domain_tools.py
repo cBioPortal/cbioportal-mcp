@@ -19,6 +19,7 @@ TOOL_NAMES = {
     "get_top_altered_genes",
     "get_gene_frequency_by_cancer_type",
     "get_profiled_counts",
+    "get_chromosome_arm_counts",
 }
 
 

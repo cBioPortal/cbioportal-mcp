@@ -52,6 +52,7 @@ async def test_every_registered_tool_and_resource_is_gated(degraded, monkeypatch
         "get_top_altered_genes",
         "get_gene_frequency_by_cancer_type",
         "get_profiled_counts",
+        "get_chromosome_arm_counts",
     }
     assert set(tools) == study_tools | {
         "clickhouse_list_tables",
@@ -80,6 +81,7 @@ async def test_every_registered_tool_and_resource_is_gated(degraded, monkeypatch
             "get_top_altered_genes": {"study_id": "public_study"},
             "get_gene_frequency_by_cancer_type": {"gene": "TP53"},
             "get_profiled_counts": {"study_id": "public_study"},
+            "get_chromosome_arm_counts": {"arm": "12p", "study_id": "public_study"},
         }
         for name in sorted(study_tools):
             result = await client.call_tool(name, arguments.get(name, {}), raise_on_error=False)
