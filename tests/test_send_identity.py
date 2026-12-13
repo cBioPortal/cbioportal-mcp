@@ -299,6 +299,7 @@ def test_scope_check_failure_keeps_query_and_retries(
         ("get_top_altered_genes", ("study_a",)),
         ("get_gene_frequency_by_cancer_type", ("TP53",)),
         ("get_profiled_counts", ("study_a",)),
+        ("get_chromosome_arm_counts", ("study_a", "12p")),
     ],
 )
 @pytest.mark.parametrize("format_name", ["compact", "rows"])
@@ -315,6 +316,12 @@ def test_domain_scope_metadata(monkeypatch, caplog, tool_name, args, format_name
             return [{"n": 1}] if scope == "private" else []
         return [
             {
+                "study_id": "study_a",
+                "profiles": ["study_a_armlevel_cna"],
+                "gain": 2,
+                "loss": 1,
+                "unchanged": 5,
+                "missing": 2,
                 "matched_studies": ["study_a"],
                 "matched_genes": ["TP53"],
                 "altered_any": 2,

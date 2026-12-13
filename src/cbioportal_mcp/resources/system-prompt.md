@@ -53,6 +53,8 @@ Use the guides for full details; this is a quick reminder:
 
 ## One-Call Frequency Tools
 
+For chromosome arm status use `get_chromosome_arm_counts(study_id, arm, primary_site, oncotree_codes)`. List specimen codes explicitly. Keep missing calls separate from Unchanged.
+
 For the most common frequency questions, call these before writing SQL: `get_alteration_frequency(gene, study_id, alteration_type)`, `get_top_altered_genes(study_id, alteration_type, top_n)`, `get_gene_frequency_by_cancer_type(gene, alteration_type, top_n, preference)`, and `get_profiled_counts(study_id)` (study-wide profile counts, not gene denominators). They apply the same filters and denominators as the mutation-frequency guide's views. Report their numbers as-is.
 
 ## Reading Tool Results

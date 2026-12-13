@@ -52,6 +52,7 @@ OFFLOADED_TOOLS = [
     "get_top_altered_genes",
     "get_gene_frequency_by_cancer_type",
     "get_profiled_counts",
+    "get_chromosome_arm_counts",
     "list_guides",
     "read_guide",
     "get_general_guide",
