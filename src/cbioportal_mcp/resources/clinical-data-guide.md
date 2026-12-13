@@ -52,6 +52,29 @@ ORDER BY patient_attribute, attr_id;
 - **patient_attribute**: true = patient attribute, false = sample attribute
 - **cancer_study_identifier**: the study (filter by study)
 
+### The Same Concept Has Different Attribute Names Across Studies
+
+Don't drop a study because it lacks an attribute literally named `AGE` or `RACE`. Search by pattern and read the names that come back:
+
+| Concept | Names in use (not exhaustive) |
+|---|---|
+| Age | `AGE`, `AGE_AT_DIAGNOSIS`, `AGE_AT_DX`, `AGE_AT_SEQ_REPORTED_YEARS`, `AGE_AT_DOS_BX`, `AGE_AT_SURGERY`, `AGE_CURRENT`, `CURRENT_AGE_DEID` |
+| Race / ancestry | `RACE`, `ETHNICITY` (many studies put "Asian" or "White" in `ETHNICITY`) |
+| ER/PR/HER2 percentage | `ER_PCT_PRIMARY` and similar `*_PCT_*` names, or text values like `<10%` |
+
+```sql
+SELECT cancer_study_identifier, attribute_name, count(DISTINCT patient_unique_id) AS patients
+FROM clinical_data_derived
+WHERE cancer_study_identifier IN ('study_a', 'study_b')
+  AND match(attribute_name, '(^|_)AGE($|_)')
+GROUP BY cancer_study_identifier, attribute_name
+```
+
+- When a study has several age attributes, name the one you used (age at diagnosis vs at sequencing vs current).
+- `_` is a single-character wildcard in `LIKE`: `LIKE '%ER_%'` matches almost every attribute. Use `match()` or escape it (`'%ER\\_%'`).
+- Value matching: `ILIKE '%asian%'` also matches "Caucasian". Exclude it explicitly, or list the values first with `clinical_attribute_counts` and pick them.
+- If a discovery query comes back `truncated`, narrow it before concluding an attribute is absent.
+
 ## Attribute Semantics and Matching
 
 ### Case-Insensitive Matching for Attribute Values
