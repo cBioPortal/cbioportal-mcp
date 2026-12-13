@@ -49,10 +49,11 @@ def _gamma_p_series(a: float, x: float) -> float:
     """
     if x <= 0.0:
         return 0.0
+    max_iter = max(_GAMMA_MAX_ITER, int(10 * math.sqrt(a)) + 100)
     ap = a
     total = 1.0 / a
     term = total
-    for _ in range(_GAMMA_MAX_ITER):
+    for _ in range(max_iter):
         ap += 1.0
         term *= x / ap
         total += term
@@ -66,12 +67,13 @@ def _gamma_q_continued_fraction(a: float, x: float) -> float:
 
     Accurate for ``x >= a + 1``. See Numerical Recipes, "gcf" (Lentz's method).
     """
+    max_iter = max(_GAMMA_MAX_ITER, int(10 * math.sqrt(a)) + 100)
     tiny = 1.0e-30
     b = x + 1.0 - a
     c = 1.0 / tiny
     d = 1.0 / b
     h = d
-    for i in range(1, _GAMMA_MAX_ITER):
+    for i in range(1, max_iter):
         an = -i * (i - a)
         b += 2.0
         d = an * d + b
@@ -90,13 +92,14 @@ def _gamma_q_continued_fraction(a: float, x: float) -> float:
 
 def regularized_gamma_q(a: float, x: float) -> float:
     """Regularized upper incomplete gamma function Q(a, x) = 1 - P(a, x)."""
-    if x < 0.0 or a <= 0.0:
-        raise ValueError("regularized_gamma_q requires a > 0 and x >= 0")
+    if not math.isfinite(a) or math.isnan(x) or x < 0.0 or a <= 0.0:
+        raise ValueError("regularized_gamma_q requires finite a > 0 and x >= 0")
     if x == 0.0:
         return 1.0
-    if x < a + 1.0:
-        return 1.0 - _gamma_p_series(a, x)
-    return _gamma_q_continued_fraction(a, x)
+    if math.isinf(x):
+        return 0.0
+    val = 1.0 - _gamma_p_series(a, x) if x < a + 1.0 else _gamma_q_continued_fraction(a, x)
+    return max(0.0, min(1.0, val))
 
 
 def chi_square_sf(x: float, df: int) -> float:
@@ -107,8 +110,12 @@ def chi_square_sf(x: float, df: int) -> float:
     """
     if df < 1:
         raise ValueError("df must be >= 1")
+    if math.isnan(x):
+        raise ValueError("x must not be NaN")
     if x <= 0.0:
         return 1.0
+    if math.isinf(x):
+        return 0.0
     return regularized_gamma_q(df / 2.0, x / 2.0)
 
 
@@ -161,7 +168,7 @@ def _clean_observations(observations: Iterable[Observation]) -> list[Observation
             t = float(time)
         except (TypeError, ValueError):
             continue
-        if math.isnan(t) or t < 0.0:
+        if not math.isfinite(t) or t < 0.0:
             continue
         cleaned.append((t, 1 if event else 0))
     return cleaned
@@ -273,27 +280,32 @@ def kaplan_meier(
         c = censored_at.get(t, 0)
         at_risk_here = at_risk  # number with time >= t, before removals at t
         if d > 0 and at_risk_here > 0:
-            survival *= 1.0 - d / at_risk_here
+            survival *= (at_risk_here - d) / at_risk_here
             # n == d means no survivors past t: survival is exactly 0 from here
             # on and the Greenwood term diverges, so leave the sum alone and let
             # the S == 0 branch of _greenwood_interval handle it.
             if at_risk_here > d:
                 greenwood_sum += d / (at_risk_here * (at_risk_here - d))
-        ci_lower, ci_upper = _greenwood_interval(survival, greenwood_sum, z)
-        result["curve"].append(
-            {
-                "time": t,
-                "survival": survival,
-                "std_err": survival * math.sqrt(greenwood_sum),
-                "ci_lower": ci_lower,
-                "ci_upper": ci_upper,
-                "at_risk": at_risk_here,
-                "events": d,
-                "censored": c,
-            }
-        )
-        # Median: first event time at which survival drops to <= 0.5.
-        if median is None and d > 0 and survival <= 0.5:
+        if t == 0.0 and d == 0:
+            # Fold t=0 censoring into the anchor point to keep times strictly increasing.
+            result["curve"][0]["censored"] += c
+        else:
+            ci_lower, ci_upper = _greenwood_interval(survival, greenwood_sum, z)
+            result["curve"].append(
+                {
+                    "time": t,
+                    "survival": survival,
+                    "std_err": survival * math.sqrt(greenwood_sum),
+                    "ci_lower": ci_lower,
+                    "ci_upper": ci_upper,
+                    "at_risk": at_risk_here,
+                    "events": d,
+                    "censored": c,
+                }
+            )
+        # Median: first event time at which survival drops to <= 0.5 (with a small
+        # float tolerance so exact S(t) = 0.5 is not missed by rounding drift).
+        if median is None and d > 0 and survival <= 0.5 + 1e-12:
             median = t
         at_risk -= d + c
 
@@ -354,31 +366,82 @@ def downsample_curve(curve: Sequence[dict], max_points: int) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
-def _solve_quadratic_form(cov: list[list[float]], z: list[float]) -> float | None:
-    """Return ``z^T cov^{-1} z`` by solving ``cov x = z`` (Gaussian elimination).
+def _solve_quadratic_form(cov: list[list[float]], z: list[float]) -> tuple[float | None, int]:
+    """Return ``(z^T cov^+ z, rank)`` via symmetric Jacobi eigendecomposition.
 
-    Returns ``None`` if ``cov`` is singular / not positive definite.
+    Using a Moore-Penrose pseudoinverse with relative eigenvalue threshold
+    ``max_eig * 1e-10`` matches R's ``survdiff``:
+    - Rank-deficient multi-group covariances (e.g. a 3rd group censored before
+      the first event) still yield the exact statistic with ``df = rank``.
+    - Large cohorts avoid absolute-threshold float cancellation leaking bogus
+      degrees of freedom.
+
+    Returns ``(None, 0)`` if ``cov`` has no positive eigenvalues.
     """
     k = len(z)
     if k == 0:
-        return None
-    # Augmented matrix [cov | z]
-    m = [list(cov[i]) + [z[i]] for i in range(k)]
-    for col in range(k):
-        # Partial pivot
-        pivot_row = max(range(col, k), key=lambda r: abs(m[r][col]))
-        if abs(m[pivot_row][col]) < 1e-12:
-            return None
-        m[col], m[pivot_row] = m[pivot_row], m[col]
-        pivot = m[col][col]
+        return None, 0
+    if k == 1:
+        lam = cov[0][0]
+        if lam <= 0.0:
+            return None, 0
+        return (z[0] * z[0]) / lam, 1
+
+    # Symmetrize input matrix and track eigenvectors in columns of v.
+    a = [[0.5 * (cov[i][j] + cov[j][i]) for j in range(k)] for i in range(k)]
+    v = [[1.0 if i == j else 0.0 for j in range(k)] for i in range(k)]
+    scale = max(abs(a[i][j]) for i in range(k) for j in range(k))
+    if scale == 0.0:
+        return None, 0
+
+    max_sweeps = 50 * k * k
+    for _ in range(max_sweeps):
+        p, q, max_off = 0, 1, 0.0
+        for i in range(k):
+            for j in range(i + 1, k):
+                val = abs(a[i][j])
+                if val > max_off:
+                    max_off = val
+                    p, q = i, j
+        if max_off <= scale * 1e-14:
+            break
+        apq = a[p][q]
+        tau = (a[q][q] - a[p][p]) / (2.0 * apq)
+        t = (
+            1.0 / (tau + math.hypot(1.0, tau))
+            if tau >= 0.0
+            else -1.0 / (-tau + math.hypot(1.0, tau))
+        )
+        c = 1.0 / math.hypot(1.0, t)
+        s = t * c
+        a[p][p] -= t * apq
+        a[q][q] += t * apq
+        a[p][q] = a[q][p] = 0.0
         for r in range(k):
-            if r == col:
-                continue
-            factor = m[r][col] / pivot
-            for c in range(col, k + 1):
-                m[r][c] -= factor * m[col][c]
-    x = [m[i][k] / m[i][i] for i in range(k)]
-    return sum(z[i] * x[i] for i in range(k))
+            if r != p and r != q:
+                arp, arq = a[r][p], a[r][q]
+                a[r][p] = a[p][r] = c * arp - s * arq
+                a[r][q] = a[q][r] = s * arp + c * arq
+        for r in range(k):
+            vrp, vrq = v[r][p], v[r][q]
+            v[r][p] = c * vrp - s * vrq
+            v[r][q] = s * vrp + c * vrq
+
+    eigs = [a[i][i] for i in range(k)]
+    max_eig = max(eigs)
+    if max_eig <= 0.0:
+        return None, 0
+    tol = max_eig * 1e-10
+    chi_square = 0.0
+    rank = 0
+    for j in range(k):
+        if eigs[j] > tol:
+            proj = math.fsum(v[i][j] * z[i] for i in range(k))
+            chi_square += (proj * proj) / eigs[j]
+            rank += 1
+    if rank == 0:
+        return None, 0
+    return chi_square, rank
 
 
 def _logrank_components(
@@ -437,18 +500,23 @@ def _logrank_statistic(
         {"group": names[g], "observed": observed[g], "expected": expected[g]} for g in range(k)
     ]
     z = [observed[g] - expected[g] for g in range(k - 1)]
-    chi_square = _solve_quadratic_form([list(row) for row in cov], z)
-    if chi_square is None or chi_square < 0.0:
+    chi_square, rank = _solve_quadratic_form([list(row) for row in cov], z)
+    if chi_square is None or rank == 0:
+        result["reason"] = "Covariance matrix is singular; log-rank statistic is undefined."
+        return result
+    if -1e-9 < chi_square < 0.0:
+        chi_square = 0.0
+    elif chi_square < 0.0:
         result["reason"] = "Covariance matrix is singular; log-rank statistic is undefined."
         return result
     result["chi_square"] = chi_square
-    result["df"] = k - 1
-    result["p_value"] = chi_square_sf(chi_square, k - 1)
+    result["df"] = rank
+    result["p_value"] = chi_square_sf(chi_square, rank)
     return result
 
 
 def logrank_test(
-    groups: "dict[str, Iterable[Observation]] | Sequence[Iterable[Observation]]",
+    groups: dict[str, Iterable[Observation]] | Sequence[Iterable[Observation]],
 ) -> dict:
     """Multivariate log-rank test across 2+ groups.
 
@@ -488,7 +556,7 @@ def logrank_test(
 
 
 def stratified_logrank_test(
-    strata: "Mapping[str, Mapping[str, Iterable[Observation]]]",
+    strata: Mapping[str, Mapping[str, Iterable[Observation]]],
     order: Sequence[str] | None = None,
 ) -> dict:
     """Log-rank test of 2+ groups stratified by a nuisance factor.
@@ -517,9 +585,9 @@ def stratified_logrank_test(
             if obs and name not in names:
                 names.append(name)
     if order is not None:
-        names = [str(n) for n in order if str(n) in names] + [
-            n for n in names if n not in {str(o) for o in order}
-        ]
+        ordered_unique = list(dict.fromkeys(str(n) for n in order))
+        seen = set(ordered_unique)
+        names = [n for n in ordered_unique if n in names] + [n for n in names if n not in seen]
 
     result: dict = {
         "test": "stratified log-rank",

@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Kaplan-Meier Survival</title>
+<!--
+  cBioPortal MCP — Kaplan-Meier survival widget (MCP Apps / ui:// resource).
+
+  This file is the SOURCE shell. The shipped widget at
+  src/cbioportal_mcp/resources/widgets/survival.html is BUILT from here by Vite
+  (`npm run build` in frontend/survival), which inlines src/main.ts and the
+  @modelcontextprotocol/ext-apps App SDK into a single self-contained HTML file.
+
+  The chart is driven by the `survival_curve` tool's structured result, delivered
+  by the host over the MCP Apps (io.modelcontextprotocol/ui) protocol. See
+  src/main.ts for the data contract and host wiring.
+-->
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1a1a1a;
+    --muted: #666;
+    --grid: #e6e6e6;
+    --axis: #999;
+    --panel: #f7f7f8;
+    --border: #e0e0e0;
+  }
+  :root[data-theme="dark"] {
+    --bg: #1e1e22;
+    --fg: #e8e8ea;
+    --muted: #a0a0a8;
+    --grid: #34343a;
+    --axis: #6a6a72;
+    --panel: #26262b;
+    --border: #3a3a42;
+  }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 13px; line-height: 1.4;
+  }
+  #root { padding: 12px 14px 16px; box-sizing: border-box; position: relative; }
+  .km-header { margin-bottom: 4px; }
+  .km-title { font-size: 15px; font-weight: 600; }
+  .km-subtitle { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .km-chart-wrap { position: relative; }
+  .km-chart { width: 100%; height: auto; display: block; touch-action: none; }
+  .km-legend { display: flex; flex-wrap: wrap; gap: 10px 16px; margin: 8px 0 2px; }
+  .km-legend-item { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+  .km-swatch { width: 12px; height: 12px; border-radius: 2px; flex: 0 0 auto; }
+  .km-legend-meta { color: var(--muted); }
+  .km-stats { margin-top: 8px; font-size: 12px; }
+  .km-stats b { font-weight: 600; }
+  .km-band-note { margin-top: 6px; color: var(--muted); font-size: 11px; max-width: 640px; }
+  table.km-atrisk { border-collapse: collapse; margin-top: 10px; font-size: 11.5px; }
+  table.km-atrisk caption { text-align: left; color: var(--muted); margin-bottom: 4px; font-size: 11.5px; }
+  table.km-atrisk th, table.km-atrisk td { padding: 2px 8px; text-align: right; white-space: nowrap; }
+  table.km-atrisk th:first-child, table.km-atrisk td:first-child { text-align: left; }
+  table.km-atrisk thead th { color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--border); }
+  .km-warnings { margin-top: 10px; color: var(--muted); font-size: 11.5px; }
+  .km-warnings ul { margin: 2px 0 0; padding-left: 18px; }
+  .km-notes { margin-top: 8px; color: var(--muted); font-size: 11px; font-style: italic; }
+  .km-state {
+    display: flex; align-items: center; justify-content: center;
+    min-height: 180px; color: var(--muted); text-align: center; padding: 24px;
+  }
+  .km-state.error { color: #d62728; }
+  text { fill: var(--fg); }
+  .km-axis-label { fill: var(--muted); }
+  .km-grid-line { stroke: var(--grid); stroke-width: 1; }
+  .km-axis-line { stroke: var(--axis); stroke-width: 1; }
+  .km-crosshair { stroke: var(--axis); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.75; pointer-events: none; }
+  .km-hit { fill: transparent; }
+  .km-dot { pointer-events: none; }
+  .km-tooltip {
+    position: absolute; pointer-events: none; z-index: 5;
+    background: var(--panel); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 8px; font-size: 11.5px; line-height: 1.5; white-space: nowrap;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+    transform: translate(-50%, calc(-100% - 14px));
+    opacity: 0; transition: opacity 0.08s ease-out;
+  }
+  .km-tooltip.km-show { opacity: 1; }
+  .km-tt-time { font-weight: 600; margin-bottom: 3px; }
+  .km-tt-row { display: flex; align-items: center; gap: 6px; }
+  .km-tt-swatch { width: 9px; height: 9px; border-radius: 2px; flex: 0 0 auto; }
+  .km-tt-name { flex: 1 1 auto; }
+  .km-tt-val { font-variant-numeric: tabular-nums; }
+  .km-tt-ci { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 10.5px; }
+  .km-tt-risk { color: var(--muted); }
+</style>
+</head>
+<body>
+<div id="root"><div class="km-state">Loading survival data…</div></div>
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>

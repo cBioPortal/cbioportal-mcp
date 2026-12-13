@@ -1,69 +1,67 @@
 #!/usr/bin/env python3
 """cBioPortal MCP Server - FastMCP implementation."""
 
-import os
-
-from ddtrace.llmobs import LLMObs
-
-_dd_api_key = os.getenv("DD_API_KEY")
-if _dd_api_key:
-    LLMObs.enable(
-        ml_app=os.getenv("DD_LLMOBS_ML_APP", "cbioportal-mcp"),
-        api_key=_dd_api_key,
-        site=os.getenv("DD_SITE", "datadoghq.com"),
-        agentless_enabled=True,
-    )
-
+import http.client
 import json
 import logging
+import math
+import os
 import re
 import sys
+import threading
+import urllib.parse
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib import resources as importlib_resources
-from importlib.resources.abc import Traversable
 from pathlib import Path
+
+try:
+    from importlib.resources.abc import Traversable
+except ImportError:  # Python 3.10: importlib.resources.abc was added in 3.11
+    from importlib.abc import Traversable
+
+from ddtrace.llmobs import LLMObs
 from fastmcp import FastMCP
 from fastmcp.apps import UI_MIME_TYPE
 
-
-from cbioportal_mcp import __version__
-from cbioportal_mcp.env import get_mcp_config, TransportType
-from cbioportal_mcp.authentication.permissions import ensure_db_permissions
-from cbioportal_mcp import ui
+from cbioportal_mcp import __version__, ui
 from cbioportal_mcp import alteration_query as aq
 from cbioportal_mcp import distribution_stats as dstats
-from cbioportal_mcp.survival_stats import (
-    downsample_curve,
-    kaplan_meier,
-    logrank_test,
-    stratified_logrank_test,
-)
+from cbioportal_mcp.authentication.permissions import ensure_db_permissions
 from cbioportal_mcp.cooccurrence_stats import (
     benjamini_hochberg,
     fisher_exact_two_sided,
     log2_odds_ratio,
     stratified_association_test,
 )
+from cbioportal_mcp.env import TransportType, get_mcp_config
 from cbioportal_mcp.meta_stats import homogeneity_test, pooled_proportion, wilson_interval
-from cbioportal_mcp.telemetry import configure_telemetry, TelemetryMiddleware
+from cbioportal_mcp.survival_stats import (
+    downsample_curve,
+    kaplan_meier,
+    logrank_test,
+    stratified_logrank_test,
+)
+from cbioportal_mcp.telemetry import TelemetryMiddleware, configure_telemetry
 
 logger = logging.getLogger(__name__)
 
-# Regex pattern for valid cBioPortal study identifiers
-# Allows alphanumeric characters, underscores, and hyphens
-VALID_STUDY_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
-VALID_TABLE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_]+$")
-
-VALID_GENE_SYMBOL_PATTERN = re.compile(r"^[a-zA-Z0-9._-]+$")
-VALID_ATTRIBUTE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_]+$")
+# Regex patterns for valid SQL identifiers/values (anchored with \Z so trailing \n fails)
+VALID_STUDY_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+\Z")
+VALID_TABLE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_]+\Z")
+VALID_GENE_SYMBOL_PATTERN = re.compile(r"^(?=.*[a-zA-Z0-9])[a-zA-Z0-9._-]+\Z")
+VALID_ATTRIBUTE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_]+\Z")
+VALID_GENERAL_GUIDE_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+\Z")
 
 ALTERATION_CONFIGS = {
     "mutation": {
-        "event_filter": "variant_type = 'mutation' AND mutation_status != 'UNCALLED'",
+        "event_filter": (
+            "variant_type = 'mutation' AND lower(coalesce(mutation_status, '')) != 'uncalled'"
+        ),
         "profiling_type": "MUTATION_EXTENDED",
     },
     "amplification": {
@@ -75,7 +73,10 @@ ALTERATION_CONFIGS = {
         "profiling_type": "COPY_NUMBER_ALTERATION",
     },
     "structural_variant": {
-        "event_filter": "variant_type = 'structural_variant'",
+        "event_filter": (
+            "variant_type = 'structural_variant' "
+            "AND lower(coalesce(mutation_status, '')) != 'uncalled'"
+        ),
         "profiling_type": "STRUCTURAL_VARIANT",
     },
 }
@@ -84,18 +85,18 @@ MAX_ANALYSIS_GENES = 25
 
 
 def _validate_study_id(study_id: str) -> str:
-    """Validate and sanitize a study ID to prevent SQL injection.
+    """Validate a study ID to prevent SQL injection.
 
     Args:
-        study_id: The study identifier to validate
+        study_id: The study identifier to validate.
 
     Returns:
-        The validated study_id if valid
+        The validated study_id.
 
     Raises:
-        ValueError: If study_id contains invalid characters
+        ValueError: If study_id is empty, not a string, or contains invalid characters.
     """
-    if not study_id:
+    if not isinstance(study_id, str) or not study_id:
         raise ValueError("study_id cannot be empty")
     if not VALID_STUDY_ID_PATTERN.match(study_id):
         raise ValueError(
@@ -109,15 +110,15 @@ def _validate_table_name(table: str) -> str:
     """Validate a table name to prevent SQL injection.
 
     Args:
-        table: The table name to validate
+        table: The table name to validate.
 
     Returns:
-        The validated table name if valid
+        The validated table name.
 
     Raises:
-        ValueError: If table name contains invalid characters
+        ValueError: If table name is empty, not a string, or contains invalid characters.
     """
-    if not table:
+    if not isinstance(table, str) or not table:
         raise ValueError("Table name cannot be empty")
     if not VALID_TABLE_NAME_PATTERN.match(table):
         raise ValueError(
@@ -128,36 +129,45 @@ def _validate_table_name(table: str) -> str:
 
 
 def _sanitize_search_term(search: str) -> str:
-    """Sanitize a search term by escaping SQL special characters.
+    """Sanitize a search term by escaping SQL and ClickHouse LIKE special characters.
 
     Args:
-        search: The search term to sanitize
+        search: The search term to sanitize.
 
     Returns:
-        The sanitized search term safe for use in LIKE clauses
+        The sanitized search term safe for use inside single-quoted LIKE clauses.
     """
-    if not search:
+    if not isinstance(search, str) or not search:
         return ""
-    # Escape single quotes by doubling them (SQL standard)
-    # Also escape % and _ which are LIKE wildcards
-    sanitized = search.replace("'", "''")
-    sanitized = sanitized.replace("%", "\\%")
-    sanitized = sanitized.replace("_", "\\_")
+    if "\x00" in search:
+        search = search.replace("\x00", "")
+    # Backslashes first: left alone, a trailing one escapes the closing quote (or
+    # the quote we double below) and the query fails to parse. Four here because
+    # ClickHouse's string literal parser and LIKE pattern parser each unescape once.
+    sanitized = search.replace("\\", "\\\\\\\\")
+    # Escape single quotes by doubling them (SQL standard).
+    # Double-escape LIKE wildcards so the LIKE parser receives \% and \_.
+    sanitized = sanitized.replace("'", "''")
+    sanitized = sanitized.replace("%", "\\\\%")
+    sanitized = sanitized.replace("_", "\\\\_")
     return sanitized
 
 
 def _validate_gene_symbol(gene: str) -> str:
-    """Sanitize a gene symbol by escaping SQL special characters.
+    """Validate a HUGO gene symbol for safe use in SQL and URL paths.
 
     Args:
-        search: The gene to sanitize
+        gene: The gene symbol to validate.
 
     Returns:
-        The sanitized gene to use in queries
+        The validated gene symbol.
+
+    Raises:
+        ValueError: If gene is empty, not a string, or contains invalid characters.
     """
-    if not gene:
+    if not isinstance(gene, str) or not gene:
         raise ValueError("Gene symbol cannot be empty")
-    if not VALID_GENE_SYMBOL_PATTERN.match(gene):
+    if ".." in gene or not VALID_GENE_SYMBOL_PATTERN.match(gene):
         raise ValueError(
             f"Invalid gene symbol '{gene}'. "
             "Gene symbols may only contain alphanumeric characters, dots, underscores, and hyphens."
@@ -166,32 +176,36 @@ def _validate_gene_symbol(gene: str) -> str:
 
 
 def _validate_alteration_type(alteration_type: str) -> dict:
-    """Sanitize alteration type by escaping SQL special characters.
+    """Validate an alteration type against ALTERATION_CONFIGS.
 
     Args:
-        search: The alteration type to sanitize
+        alteration_type: The alteration type key (e.g. 'mutation', 'amplification').
 
     Returns:
-        The sanitized alteration type object to use in queries
-    """
+        The corresponding configuration dict from ALTERATION_CONFIGS.
 
-    if alteration_type not in ALTERATION_CONFIGS:
+    Raises:
+        ValueError: If alteration_type is not a supported key.
+    """
+    if not isinstance(alteration_type, str) or alteration_type not in ALTERATION_CONFIGS:
         valid = ", ".join(ALTERATION_CONFIGS.keys())
         raise ValueError(f"Invalid alteration_type '{alteration_type}'. Valid options: {valid}")
     return ALTERATION_CONFIGS[alteration_type]
 
 
 def _validate_attribute_name(attr: str) -> str:
-    """Sanitize a attribute name by escaping SQL special characters.
+    """Validate a clinical attribute name to prevent SQL injection.
 
     Args:
-        search: The attribute to sanitize
+        attr: The clinical attribute name to validate.
 
     Returns:
-        The sanitized attribute to use in queries
-    """
+        The validated attribute name.
 
-    if not attr:
+    Raises:
+        ValueError: If attr is empty, not a string, or contains invalid characters.
+    """
+    if not isinstance(attr, str) or not attr:
         raise ValueError("Attribute name cannot be empty")
     if not VALID_ATTRIBUTE_NAME_PATTERN.match(attr):
         raise ValueError(
@@ -229,6 +243,8 @@ def _load_resource(filename: str) -> str:
 
 def _load_study_guide(study_id: str) -> str | None:
     """Load a study guide from the study-guides directory if it exists."""
+    if not isinstance(study_id, str) or not VALID_STUDY_ID_PATTERN.match(study_id):
+        return None
     try:
         resources_path = _get_resources_path()
         study_file = resources_path / "study-guides" / f"{study_id}.md"
@@ -236,38 +252,35 @@ def _load_study_guide(study_id: str) -> str | None:
     except FileNotFoundError:
         return None
     except Exception as e:
-        logger.error(f"Error loading study guide for {study_id}: {e}")
+        logger.error("Error loading study guide for %s: %s", study_id, e)
         return None
+
+
+def _list_markdown_guides(subdir: str) -> list[str]:
+    """List non-underscore markdown guide names under ``resources/<subdir>/``."""
+    try:
+        guides_path = _get_resources_path() / subdir
+        # Always use f.name.removesuffix(".md") — Traversable has .iterdir() and .name
+        # but not Path.stem (which breaks inside zipped wheels).
+        return sorted(
+            f.name.removesuffix(".md")
+            for f in guides_path.iterdir()
+            if f.name.endswith(".md") and not f.name.startswith("_")
+        )
+    except Exception as e:
+        logger.error("Error listing guides in %s: %s", subdir, e)
+        return []
 
 
 def _list_available_study_guides() -> list[str]:
     """List all available pre-generated study guides."""
-    try:
-        resources_path = _get_resources_path()
-        study_guides_path = resources_path / "study-guides"
-        # For Traversable (importlib.resources), iterate contents
-        # For Path, use glob
-        if hasattr(study_guides_path, "iterdir"):
-            # It's a Path-like object
-            return [
-                f.stem
-                for f in study_guides_path.iterdir()
-                if f.name.endswith(".md") and not f.name.startswith("_")
-            ]
-        else:
-            # It's a Traversable from importlib.resources
-            return [
-                f.name.removesuffix(".md")
-                for f in study_guides_path.iterdir()
-                if f.name.endswith(".md") and not f.name.startswith("_")
-            ]
-    except Exception as e:
-        logger.error(f"Error listing study guides: {e}")
-        return []
+    return _list_markdown_guides("study-guides")
 
 
 def _load_general_guide(name: str) -> str | None:
     """Load a general guide from the guides/ directory if it exists."""
+    if not isinstance(name, str) or not VALID_GENERAL_GUIDE_PATTERN.match(name):
+        return None
     try:
         resources_path = _get_resources_path()
         guide_file = resources_path / "guides" / f"{name}.md"
@@ -275,30 +288,13 @@ def _load_general_guide(name: str) -> str | None:
     except FileNotFoundError:
         return None
     except Exception as e:
-        logger.error(f"Error loading general guide {name}: {e}")
+        logger.error("Error loading general guide %s: %s", name, e)
         return None
 
 
 def _list_available_general_guides() -> list[str]:
     """List general guide names available in resources/guides/."""
-    try:
-        resources_path = _get_resources_path()
-        guides_path = resources_path / "guides"
-        if hasattr(guides_path, "iterdir"):
-            return [
-                f.stem
-                for f in guides_path.iterdir()
-                if f.name.endswith(".md") and not f.name.startswith("_")
-            ]
-        else:
-            return [
-                f.name.removesuffix(".md")
-                for f in guides_path.iterdir()
-                if f.name.endswith(".md") and not f.name.startswith("_")
-            ]
-    except Exception as e:
-        logger.error(f"Error listing general guides: {e}")
-        return []
+    return _list_markdown_guides("guides")
 
 
 @lru_cache(maxsize=1)
@@ -435,11 +431,12 @@ class StudyScope:
 
     def sql(self, column: str = "cancer_study_identifier") -> str:
         if self.single:
-            return f"{column} = '{self.study_ids[0]}'"
+            return f"{column} = '{_escape_sql_string(self.study_ids[0])}'"
         if self.preference and not self.explicit:
+            safe_pref = _escape_sql_string(self.preference)
             return (
                 f"{column} IN (SELECT cancer_study_identifier FROM "
-                f"cancer_study_query_preferences WHERE preference_name = '{self.preference}')"
+                f"cancer_study_query_preferences WHERE preference_name = '{safe_pref}')"
             )
         return f"{column} IN ({_sql_string_list(self.study_ids)})"
 
@@ -470,10 +467,6 @@ def _scope_sql(scope: "StudyScope | str", column: str = "cancer_study_identifier
     return _scope_of(scope).sql(column)
 
 
-def _scope_label(scope: "StudyScope | str") -> str:
-    return _scope_of(scope).label
-
-
 def _scope_study_id(scope: "StudyScope | str") -> str | None:
     """The study id for payloads: the id for one study, None for several."""
     s = _scope_of(scope)
@@ -487,7 +480,8 @@ def _resolve_scope(study_id, studies=None, preference=None) -> StudyScope:
     and/or ``preference`` name several and are resolved against the database up front:
     an unknown id is an error, never a silently smaller cohort.
     """
-    study_id = (study_id or "").strip() if isinstance(study_id, str) else study_id
+    study_id = study_id.strip() if isinstance(study_id, str) else study_id
+    preference = preference.strip() if isinstance(preference, str) else preference
     has_many = bool(studies) or bool(preference)
     if study_id and has_many:
         raise ValueError(
@@ -504,31 +498,41 @@ def _resolve_scope(study_id, studies=None, preference=None) -> StudyScope:
         )
     ids = _normalize_study_ids(studies)
     pref = _validate_preference_name(preference) if preference else None
+    if not ids and not pref:
+        raise ValueError(
+            "Name at least one study id in studies=[...] or a named study set in preference."
+        )
     clauses = []
     if ids:
         clauses.append(f"cancer_study_identifier IN ({_sql_string_list(ids)})")
     if pref:
+        safe_pref = _escape_sql_string(pref)
         clauses.append(
             "cancer_study_identifier IN (SELECT cancer_study_identifier FROM "
-            f"cancer_study_query_preferences WHERE preference_name = '{pref}')"
+            f"cancer_study_query_preferences WHERE preference_name = '{safe_pref}')"
         )
-    rows = _query(f"""
+    rows = _query(
+        f"""
         SELECT cancer_study_identifier
         FROM cancer_study
         WHERE {" OR ".join(clauses)}
         ORDER BY cancer_study_identifier
-    """)
+    """
+    )
     found = [r["cancer_study_identifier"] for r in rows if r.get("cancer_study_identifier")]
     missing = [sid for sid in ids if sid not in found]
     if missing:
         raise ValueError(_unknown_ids_message(missing))
     if pref and len(found) == len(ids):
-        prefs = _query(f"""
+        safe_pref = _escape_sql_string(pref)
+        prefs = _query(
+            f"""
             SELECT preference_name, count() AS n
             FROM cancer_study_query_preferences
-            WHERE preference_name = '{pref}'
+            WHERE preference_name = '{safe_pref}'
             GROUP BY preference_name
-        """)
+        """
+        )
         if not prefs:
             available = _query(
                 "SELECT DISTINCT preference_name FROM cancer_study_query_preferences "
@@ -547,11 +551,14 @@ def _resolve_scope(study_id, studies=None, preference=None) -> StudyScope:
         )
     notes = None
     if pref:
-        note_rows = _query(f"""
+        safe_pref = _escape_sql_string(pref)
+        note_rows = _query(
+            f"""
             SELECT any(notes) AS notes
             FROM cancer_study_query_preferences
-            WHERE preference_name = '{pref}'
-        """)
+            WHERE preference_name = '{safe_pref}'
+        """
+        )
         notes = (note_rows[0].get("notes") if note_rows else None) or None
     ordered = [sid for sid in ids if sid in found] + [sid for sid in found if sid not in ids]
     return StudyScope(
@@ -565,12 +572,14 @@ def _resolve_scope(study_id, studies=None, preference=None) -> StudyScope:
 
 def _unknown_ids_message(missing: list[str]) -> str:
     """Error text for ids that are not studies, naming any that are study-set names."""
-    pref_rows = _query(f"""
+    pref_rows = _query(
+        f"""
         SELECT preference_name, count() AS n, any(notes) AS notes
         FROM cancer_study_query_preferences
         WHERE preference_name IN ({_sql_string_list(missing)})
         GROUP BY preference_name
-    """)
+    """
+    )
     sets = {r["preference_name"]: r for r in pref_rows if r.get("preference_name")}
     parts = []
     for sid in missing:
@@ -600,11 +609,13 @@ def _unknown_study_error(scope: "StudyScope | str") -> str | None:
     if s.verified or not s.single:
         return None
     sid = s.study_ids[0]
-    rows = _query(f"""
+    rows = _query(
+        f"""
         SELECT cancer_study_identifier
         FROM cancer_study
-        WHERE cancer_study_identifier = '{sid}'
-    """)
+        WHERE cancer_study_identifier = '{_escape_sql_string(sid)}'
+    """
+    )
     if rows:
         return None
     return _unknown_ids_message([sid])
@@ -620,7 +631,8 @@ def _scope_overlap_warning(scope: "StudyScope | str") -> str | None:
     s = _scope_of(scope)
     if s.single:
         return None
-    rows = _query(f"""
+    rows = _query(
+        f"""
         SELECT count() AS shared_ids, any(studies) AS example
         FROM (
             SELECT patient_stable_id, arraySort(groupUniqArray(cancer_study_identifier)) AS studies
@@ -630,7 +642,8 @@ def _scope_overlap_warning(scope: "StudyScope | str") -> str | None:
             GROUP BY patient_stable_id
             HAVING length(studies) > 1
         )
-    """)
+    """
+    )
     if not rows:
         return None
     shared = _as_int(rows[0].get("shared_ids"))
@@ -674,6 +687,8 @@ def _escape_sql_string(value: str) -> str:
     values are compared with ``=``/``IN``, where both are ordinary characters --
     escaping them there would stop ``MSI_HIGH`` or ``Stage_IV`` ever matching.
     """
+    if "\x00" in value:
+        raise ValueError("NUL bytes are not allowed in SQL values.")
     return value.replace("\\", "\\\\").replace("'", "''")
 
 
@@ -733,19 +748,35 @@ def _cohort_empty_error(study_id, cohort: dict[str, list[str]], grain: str) -> s
 def _cohort_sample_ids(study_id, cohort: dict[str, list[str]] | None) -> set[str] | None:
     """Sample IDs matching the cohort predicate, or None when no filter is supplied.
 
+    Supports both sample-level and patient-level clinical attributes (patient-level
+    rows have ``sample_unique_id = ''`` and fan out through ``sample_derived``).
+
     ``None`` (no filter) and ``set()`` (filter matched nothing) mean different
     things and callers must treat them differently -- hence not an empty set.
     """
     if cohort is None:
         return None
     attribute, values = _parse_cohort(cohort)
-    rows = _query(f"""
+    val_sql = _cohort_value_sql(values)
+    rows = _query(
+        f"""
         SELECT DISTINCT sample_unique_id
         FROM clinical_data_derived
         WHERE {_scope_sql(study_id)}
             AND attribute_name = '{attribute}'
-            AND upper(attribute_value) IN ({_cohort_value_sql(values)})
-    """)
+            AND sample_unique_id != ''
+            AND upper(attribute_value) IN ({val_sql})
+        UNION DISTINCT
+        SELECT s.sample_unique_id AS sample_unique_id
+        FROM sample_derived s
+        JOIN clinical_data_derived c ON c.patient_unique_id = s.patient_unique_id
+        WHERE {_scope_sql(study_id, "s.cancer_study_identifier")}
+            AND {_scope_sql(study_id, "c.cancer_study_identifier")}
+            AND c.attribute_name = '{attribute}'
+            AND c.sample_unique_id = ''
+            AND upper(c.attribute_value) IN ({val_sql})
+    """
+    )
     matched: set[str] = set()
     for row in rows:
         sid = row.get("sample_unique_id")
@@ -777,13 +808,17 @@ def _cohort_patient_ids(
 
 def _study_cancer_type_spread(study_id) -> tuple[int, int]:
     """Return ``(n_samples, n_distinct_cancer_types)`` for a study or scope."""
-    rows = _query(f"""
+    rows = _query(
+        f"""
         SELECT COUNT(DISTINCT sample_unique_id) AS n_samples,
                COUNT(DISTINCT attribute_value) AS n_cancer_types
         FROM clinical_data_derived
         WHERE {_scope_sql(study_id)}
             AND attribute_name = '{COHORT_SPREAD_ATTRIBUTE}'
-    """)
+            AND sample_unique_id != ''
+            AND attribute_value != ''
+    """
+    )
     if not rows:
         return 0, 0
     row = rows[0]
@@ -874,6 +909,11 @@ _SURVIVAL_CENSORED_KEYWORDS = (
     "DISEASE FREE",
     "DISEASE-FREE",
     "NO EVENT",
+    "NO PROGRESSION",
+    "NOT PROGRESSED",
+    "NO RECURRENCE",
+    "NOT RECURRED",
+    "NO RELAPSE",
     "REMISSION",
     "FREE",
 )
@@ -940,7 +980,7 @@ def _parse_survival_status(value: str | None) -> int | None:
 
 def _survival_time_ticks(max_time: float, n: int = 5) -> list[float]:
     """Return ``n`` evenly spaced, rounded tick times spanning [0, max_time]."""
-    if max_time <= 0:
+    if not math.isfinite(max_time) or max_time <= 0:
         return [0.0]
     step = max_time / (n - 1)
     # Round the step to a "nice" value for readable axis labels.
@@ -949,12 +989,12 @@ def _survival_time_ticks(max_time: float, n: int = 5) -> list[float]:
     elif step >= 1:
         nice = round(step)
     else:
-        nice = round(step, 1)
+        nice = round(step, 1) or round(step, 2) or step
     nice = nice or 1
-    ticks = [round(nice * i, 1) for i in range(n)]
+    ticks = [round(nice * i, 2 if nice < 0.1 else 1) for i in range(n)]
     # Ensure the axis covers the full range.
-    if ticks[-1] < max_time:
-        ticks.append(round(ticks[-1] + nice, 1))
+    while ticks[-1] < max_time:
+        ticks.append(round(ticks[-1] + nice, 2 if nice < 0.1 else 1))
     return ticks
 
 
@@ -973,18 +1013,22 @@ def _fetch_survival_observations(
         (observations keyed by patient, count of patients dropped for
         missing/unparseable time or status).
     """
-    rows = _query(f"""
+    rows = _query(
+        f"""
         SELECT
             patient_unique_id,
             MAX(CASE WHEN attribute_name = '{endpoint}_MONTHS'
-                THEN toFloat64OrNull(attribute_value) END) AS time,
+                THEN if(isFinite(toFloat64OrNull(attribute_value)),
+                        toFloat64OrNull(attribute_value), NULL) END) AS time,
             MAX(CASE WHEN attribute_name = '{endpoint}_STATUS'
+                AND attribute_value NOT IN ('', 'NA')
                 THEN attribute_value END) AS status
         FROM clinical_data_derived
         WHERE {_scope_sql(study_id)}
             AND attribute_name IN ('{endpoint}_MONTHS', '{endpoint}_STATUS')
         GROUP BY patient_unique_id
-    """)
+    """
+    )
     observations: dict[str, tuple[float, int]] = {}
     n_dropped = 0
     for row in rows:
@@ -1003,7 +1047,7 @@ def _fetch_survival_observations(
         except (TypeError, ValueError):
             n_dropped += 1
             continue
-        if t < 0:
+        if not math.isfinite(t) or t < 0:
             n_dropped += 1
             continue
         observations[pid] = (t, event)
@@ -1021,13 +1065,16 @@ def _altered_patients(study_id, gene: str, alteration_types: list[str]) -> set[s
         cfg = _validate_alteration_type(alt)
         filters.append(f"({cfg['event_filter']})")
     combined = " OR ".join(filters)
-    rows = _query(f"""
+    safe_gene = _escape_sql_string(gene)
+    rows = _query(
+        f"""
         SELECT DISTINCT patient_unique_id
         FROM genomic_event_derived
         WHERE {_scope_sql(study_id)}
-            AND hugo_gene_symbol = '{gene}'
+            AND hugo_gene_symbol = '{safe_gene}'
             AND ({combined})
-    """)
+    """
+    )
     altered: set[str] = set()
     for row in rows:
         pid = row.get("patient_unique_id")
@@ -1036,18 +1083,19 @@ def _altered_patients(study_id, gene: str, alteration_types: list[str]) -> set[s
     return altered
 
 
-def _clinical_patient_values(study_id, attribute: str) -> tuple[dict[str, str], int]:
-    """Map each patient to a single value of ``attribute``.
-
-    Patients with conflicting values across samples are excluded (and counted),
-    since a single grouping value cannot be assigned.
-    """
-    rows = _query(f"""
+def _clinical_patient_values_with_ambiguous(
+    study_id, attribute: str
+) -> tuple[dict[str, str], set[str]]:
+    """Map each patient to a single value of ``attribute``, plus ambiguous patient IDs."""
+    safe_attr = _escape_sql_string(attribute)
+    rows = _query(
+        f"""
         SELECT DISTINCT patient_unique_id, attribute_value
         FROM clinical_data_derived
         WHERE {_scope_sql(study_id)}
-            AND attribute_name = '{attribute}'
-    """)
+            AND attribute_name = '{safe_attr}'
+    """
+    )
     values: dict[str, str] = {}
     ambiguous: set[str] = set()
     for row in rows:
@@ -1061,6 +1109,16 @@ def _clinical_patient_values(study_id, attribute: str) -> tuple[dict[str, str], 
             values[pid] = val
     for pid in ambiguous:
         values.pop(pid, None)
+    return values, ambiguous
+
+
+def _clinical_patient_values(study_id, attribute: str) -> tuple[dict[str, str], int]:
+    """Map each patient to a single value of ``attribute``.
+
+    Patients with conflicting values across samples are excluded (and counted),
+    since a single grouping value cannot be assigned.
+    """
+    values, ambiguous = _clinical_patient_values_with_ambiguous(study_id, attribute)
     return values, len(ambiguous)
 
 
@@ -1086,13 +1144,15 @@ def _fetch_track_events(scope, tracks: list) -> list[dict]:
     types = sorted({vt for t in tracks for vt in aq.track_variant_types(t)})
     if not genes or not types:
         return []
-    return _query(f"""
+    return _query(
+        f"""
         SELECT {_EVENT_COLUMNS}
         FROM genomic_event_derived
         WHERE {_scope_sql(scope)}
             AND hugo_gene_symbol IN ({_sql_string_list(genes)})
             AND variant_type IN ({_sql_string_list(types)})
-    """)
+    """
+    )
 
 
 def _check_driver_annotations(scope, tracks: list) -> None:
@@ -1114,24 +1174,28 @@ def _check_driver_annotations(scope, tracks: list) -> None:
     )
     if not types:
         return
-    rows = _query(f"""
+    rows = _query(
+        f"""
         SELECT cancer_study_identifier, countIf(driver_filter != '') AS annotated
         FROM genomic_event_derived
         WHERE {_scope_sql(scope)}
             AND variant_type IN ({_sql_string_list(types)})
         GROUP BY cancer_study_identifier
-    """)
+    """
+    )
     annotated = {r["cancer_study_identifier"] for r in rows if _as_int(r.get("annotated")) > 0}
     lacking = [sid for sid in _scope_of(scope).study_ids if sid not in annotated]
     if not lacking:
         return
-    elsewhere = _query(f"""
+    elsewhere = _query(
+        f"""
         SELECT DISTINCT cancer_study_identifier
         FROM genomic_event_derived
         WHERE driver_filter != ''
         ORDER BY cancer_study_identifier
         LIMIT {MAX_DRIVER_STUDIES_LISTED}
-    """)
+    """
+    )
     having = ", ".join(r["cancer_study_identifier"] for r in elsewhere)
     shown = ", ".join(lacking[:5]) + (f" and {len(lacking) - 5} more" if len(lacking) > 5 else "")
     raise ValueError(
@@ -1180,13 +1244,15 @@ def _profiled_patients(scope, genes: list[str], profiling_type: str) -> dict[str
             WHERE {_scope_sql(scope, "stgp.cancer_study_identifier")}
                 AND stgp.alteration_type = '{profiling_type}'
                 AND stgp.gene_panel_id = 'WES'"""
-    rows = _query(f"""
+    rows = _query(
+        f"""
         SELECT patient_unique_id, gene FROM (
             {panel}
             UNION ALL
             {wes}
         )
-    """)
+    """
+    )
     out: dict[str, set[str]] = {g: set() for g in genes}
     everyone: set[str] = set()
     for row in rows:
@@ -1209,11 +1275,13 @@ def _patient_strata(scope, attribute: str) -> tuple[dict[str, str], int]:
     with the same conflicting-values rule as the cohort filter.
     """
     if attribute == STRATIFY_BY_STUDY:
-        rows = _query(f"""
+        rows = _query(
+            f"""
             SELECT DISTINCT patient_unique_id, cancer_study_identifier
             FROM sample_derived
             WHERE {_scope_sql(scope)}
-        """)
+        """
+        )
         return {
             r["patient_unique_id"]: r["cancer_study_identifier"]
             for r in rows
@@ -1227,7 +1295,7 @@ def _patient_strata(scope, attribute: str) -> tuple[dict[str, str], int]:
 # stratify_by value that stratifies by study rather than a clinical attribute.
 STRATIFY_BY_STUDY = "STUDY"
 
-_EXPRESSION_PROFILE_RE = re.compile(r"^[A-Za-z0-9_]+$")
+_EXPRESSION_PROFILE_RE = re.compile(r"^[A-Za-z0-9_.-]+\Z")
 
 
 def _as_track_list(value, field_name: str) -> list:
@@ -1272,9 +1340,7 @@ def _parse_survival_groups(groups) -> list[dict]:
             raise ValueError(f"groups[{i}] needs 'altered' and/or 'unaltered' conditions.")
         name = str(spec.get("name") or "").strip()
         if not name:
-            name = " & ".join(
-                [t.label for t in altered] + [f"not {t.label}" for t in unaltered]
-            )
+            name = " & ".join([t.label for t in altered] + [f"not {t.label}" for t in unaltered])
         if name in names:
             raise ValueError(f"Group names must be unique; '{name}' is used twice.")
         names.add(name)
@@ -1366,14 +1432,16 @@ def _choose_expression_profiles(scope, requested: str | None) -> dict[str, str]:
     (RNA-seq first) is preferred over z-scores; quantile groups are rank-based, so a
     monotone normalization does not change them.
     """
-    rows = _query(f"""
+    rows = _query(
+        f"""
         SELECT cs.cancer_study_identifier AS study, gp.stable_id AS stable_id,
                gp.datatype AS datatype
         FROM genetic_profile gp
         JOIN cancer_study cs ON gp.cancer_study_id = cs.cancer_study_id
         WHERE {_scope_sql(scope, "cs.cancer_study_identifier")}
             AND gp.genetic_alteration_type = 'MRNA_EXPRESSION'
-    """)
+    """
+    )
     by_study: dict[str, list[tuple[str, str]]] = {}
     for r in rows:
         study, stable = r.get("study"), r.get("stable_id")
@@ -1415,9 +1483,7 @@ def _parse_expression_grouping(spec) -> dict:
         raise ValueError(f"group_by_expression has unsupported keys {sorted(unknown)}.")
     split = str(spec.get("split") or "median")
     if split not in dstats.SPLITS:
-        raise ValueError(
-            f"group_by_expression.split must be one of {', '.join(dstats.SPLITS)}."
-        )
+        raise ValueError(f"group_by_expression.split must be one of {', '.join(dstats.SPLITS)}.")
     profile = spec.get("profile")
     if profile is not None and not _EXPRESSION_PROFILE_RE.match(str(profile)):
         raise ValueError(f"Invalid expression profile '{profile}'.")
@@ -1448,8 +1514,13 @@ def _assign_expression_groups(
             + f" were left out of the expression grouping: {', '.join(missing[:5])}"
             + ("…" if len(missing) > 5 else "")
         )
-    pairs = ", ".join(f"('{sid}', '{ptype}')" for sid, ptype in sorted(profiles.items()))
-    rows = _query(f"""
+    pairs = ", ".join(
+        f"('{_escape_sql_string(sid)}', '{_escape_sql_string(ptype)}')"
+        for sid, ptype in sorted(profiles.items())
+    )
+    safe_gene = _escape_sql_string(spec["gene"])
+    rows = _query(
+        f"""
         SELECT s.patient_unique_id AS patient_unique_id,
                s.cancer_study_identifier AS study,
                avg(toFloat64OrNull(e.alteration_value)) AS value,
@@ -1458,18 +1529,25 @@ def _assign_expression_groups(
         JOIN sample_derived s ON e.sample_unique_id = s.sample_unique_id
         WHERE {_scope_sql(s, "e.cancer_study_identifier")}
             AND (e.cancer_study_identifier, e.profile_type) IN ({pairs})
-            AND e.hugo_gene_symbol = '{spec["gene"]}'
+            AND e.hugo_gene_symbol = '{safe_gene}'
             AND e.alteration_value NOT IN ('', 'NA')
-            AND toFloat64OrNull(e.alteration_value) IS NOT NULL
+            AND isFinite(toFloat64OrNull(e.alteration_value))
         GROUP BY patient_unique_id, study
-    """)
+    """
+    )
     by_study: dict[str, dict[str, float]] = {}
     multi = 0
     for r in rows:
         pid, study, value = r.get("patient_unique_id"), r.get("study"), r.get("value")
         if not pid or pid not in patients or value is None:
             continue
-        by_study.setdefault(study, {})[pid] = float(value)
+        try:
+            fval = float(value)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(fval):
+            continue
+        by_study.setdefault(study, {})[pid] = fval
         if _as_int(r.get("n_samples")) > 1:
             multi += 1
     if not by_study:
@@ -1482,10 +1560,12 @@ def _assign_expression_groups(
     excluded = 0
     skipped: list[str] = []
     order: list[str] = []
+    n_with = 0
     for study, values in sorted(by_study.items()):
         if len(values) < 4:
             skipped.append(study)
             continue
+        n_with += len(values)
         split = dstats.quantile_split(values, spec["split"])
         cutoffs[study] = {k: round(v, 4) for k, v in split["cutoffs"].items()}
         excluded += split["n_excluded"]
@@ -1503,7 +1583,6 @@ def _assign_expression_groups(
             f"{multi} patient(s) had several samples with expression values; their mean was "
             "used."
         )
-    n_with = sum(len(v) for v in by_study.values())
     block = {
         "type": "expression",
         "gene": spec["gene"],
@@ -1638,7 +1717,14 @@ def _build_survival_payload(
 
     strata: dict[str, str] | None = None
     if stratify_by:
-        strata, n_ambiguous = _patient_strata(scope, stratify_by)
+        if stratify_by == STRATIFY_BY_STUDY:
+            strata, _ = _patient_strata(scope, stratify_by)
+            ambiguous_in_cohort = 0
+        else:
+            strata, ambiguous_ids = _clinical_patient_values_with_ambiguous(
+                scope, _validate_attribute_name(stratify_by)
+            )
+            ambiguous_in_cohort = len(ambiguous_ids & set(observations))
         missing = [pid for pid in observations if pid not in strata]
         if len(missing) == len(observations):
             payload["error"] = (
@@ -1652,7 +1738,11 @@ def _build_survival_payload(
                 observations.pop(pid, None)
             warnings.append(
                 f"{len(missing)} patient(s) without a {stratify_by} value"
-                + (f" ({n_ambiguous} with conflicting values)" if n_ambiguous else "")
+                + (
+                    f" ({ambiguous_in_cohort} with conflicting values)"
+                    if ambiguous_in_cohort
+                    else ""
+                )
                 + " were excluded so the curves and the stratified test describe the same "
                 "patients."
             )
@@ -1689,10 +1779,11 @@ def _build_survival_payload(
         }
     elif group_by_clinical:
         attribute = _validate_attribute_name(group_by_clinical)
-        pat_values, n_ambiguous = _clinical_patient_values(scope, attribute)
-        if n_ambiguous:
+        pat_values, ambiguous_ids = _clinical_patient_values_with_ambiguous(scope, attribute)
+        n_ambiguous_in_cohort = len(ambiguous_ids & set(observations))
+        if n_ambiguous_in_cohort:
             warnings.append(
-                f"{n_ambiguous} patient(s) excluded from grouping due to "
+                f"{n_ambiguous_in_cohort} patient(s) excluded from grouping due to "
                 f"conflicting {attribute} values across samples."
             )
         buckets: dict[str, list[tuple[float, int]]] = {}
@@ -1780,11 +1871,7 @@ def _build_survival_payload(
                 ),
                 # Present only when the curve was binned, so the reader can tell
                 # a 200-point curve that is complete from one that is a summary.
-                **(
-                    {"curve_binned": True, "curve_steps_total": full_points - 1}
-                    if binned
-                    else {}
-                ),
+                **({"curve_binned": True, "curve_steps_total": full_points - 1} if binned else {}),
                 "curve": [
                     {
                         "time": round(p["time"], 3),
@@ -1813,7 +1900,7 @@ def _build_survival_payload(
     if len(grouped) >= 2:
         lr = logrank_test({name: obs for name, obs in grouped})
         if lr.get("p_value") is not None:
-            lr["p_value"] = round(lr["p_value"], 6)
+            lr["p_value"] = _round_p(lr["p_value"])
             lr["chi_square"] = round(lr["chi_square"], 4)
         payload["stats"] = lr
         if strata is not None:
@@ -1826,7 +1913,7 @@ def _build_survival_payload(
                 by_stratum.setdefault(strata[pid], {}).setdefault(group, []).append(obs)
             slr = stratified_logrank_test(by_stratum, order=names)
             if slr.get("p_value") is not None:
-                slr["p_value"] = round(slr["p_value"], 6)
+                slr["p_value"] = _round_p(slr["p_value"])
                 slr["chi_square"] = round(slr["chi_square"], 4)
             payload["stats_unstratified"] = lr
             payload["stats"] = slr
@@ -1836,7 +1923,7 @@ def _build_survival_payload(
                 "n_strata": slr.get("n_strata"),
                 "n_informative_strata": slr.get("n_informative_strata"),
             }
-        else:
+        elif payload["grouping"].get("attribute") != COHORT_SPREAD_ATTRIBUTE:
             n_types = payload["cohort"].get("n_cancer_types")
             if n_types is None:
                 values, _ = _clinical_patient_values(scope, COHORT_SPREAD_ATTRIBUTE)
@@ -1851,6 +1938,12 @@ def _build_survival_payload(
                     "from the groups' cancer-type mix rather than the grouping. Re-run with "
                     "stratify_by='CANCER_TYPE' (or 'STUDY') for a stratified log-rank test."
                 )
+        elif not scope.single:
+            warnings.append(
+                f"The groups are compared across {len(scope.study_ids)} studies without "
+                "stratification. Re-run with stratify_by='STUDY' for a study-stratified "
+                "log-rank test."
+            )
     return payload
 
 
@@ -1902,10 +1995,9 @@ COLLAPSED_MUTATION_CLASS = "mutation"
 
 
 def _is_float(value) -> bool:
-    """True if ``value`` parses as a float (used to type clinical tracks)."""
+    """True if ``value`` parses as a finite float (used to type clinical tracks)."""
     try:
-        float(value)
-        return True
+        return math.isfinite(float(value))
     except (TypeError, ValueError):
         return False
 
@@ -1962,7 +2054,8 @@ def _resolve_oncoprint_genes(study_id, genes: list[str] | None) -> list[str]:
         return resolved[:MAX_ANALYSIS_GENES]
 
     combined = _oncoprint_event_filter(list(ONCOPRINT_ALTERATION_TYPES))
-    rows = _query(f"""
+    rows = _query(
+        f"""
         SELECT hugo_gene_symbol, COUNT(DISTINCT sample_unique_id) AS altered_samples
         FROM genomic_event_derived
         WHERE {_scope_sql(study_id)}
@@ -1970,7 +2063,8 @@ def _resolve_oncoprint_genes(study_id, genes: list[str] | None) -> list[str]:
         GROUP BY hugo_gene_symbol
         ORDER BY altered_samples DESC, hugo_gene_symbol ASC
         LIMIT {DEFAULT_ONCOPRINT_GENES}
-    """)
+    """
+    )
     return [r["hugo_gene_symbol"] for r in rows if r.get("hugo_gene_symbol")]
 
 
@@ -2003,16 +2097,19 @@ def _fetch_oncoprint_events(
     altered (gene, sample) pair, and ``sample_to_patient`` maps each altered
     sample to its patient (for clinical-track grain resolution).
     """
-    gene_list = ", ".join(f"'{g}'" for g in genes)
+    gene_list = _sql_string_list(genes)
     combined = _oncoprint_event_filter(alteration_types)
-    rows = _query(f"""
+    rows = _query(
+        f"""
         SELECT sample_unique_id, patient_unique_id, hugo_gene_symbol,
                variant_type, mutation_type, cna_alteration
         FROM genomic_event_derived
         WHERE {_scope_sql(study_id)}
             AND hugo_gene_symbol IN ({gene_list})
             AND ({combined})
-    """)
+            AND off_panel = 0
+    """
+    )
     cells: dict[str, dict[str, dict]] = {}
     sample_to_patient: dict[str, str] = {}
     for row in rows:
@@ -2082,26 +2179,30 @@ def _fetch_profiled_samples(study_id, genes: list[str]) -> dict[str, set[str]]:
     every gene). This is the documented way to avoid the >100% frequency trap
     from treating WES as a named panel. Covers MUTATION_EXTENDED profiling.
     """
-    gene_list = ", ".join(f"'{g}'" for g in genes)
+    gene_list = _sql_string_list(genes)
     profiled: dict[str, set[str]] = {g: set() for g in genes}
 
-    panel_rows = _query(f"""
+    panel_rows = _query(
+        f"""
         SELECT sample_unique_id, hugo_gene_symbol
         FROM mutation_panel_gene_coverage
         WHERE {_scope_sql(study_id)}
             AND hugo_gene_symbol IN ({gene_list})
-    """)
+    """
+    )
     for row in panel_rows:
         sid = row.get("sample_unique_id")
         gene = row.get("hugo_gene_symbol")
         if sid and gene in profiled:
             profiled[gene].add(sid)
 
-    wes_rows = _query(f"""
+    wes_rows = _query(
+        f"""
         SELECT sample_unique_id
         FROM mutation_wes_coverage
         WHERE {_scope_sql(study_id)}
-    """)
+    """
+    )
     wes_samples = {r.get("sample_unique_id") for r in wes_rows if r.get("sample_unique_id")}
     for gene in genes:
         profiled[gene].update(wes_samples)
@@ -2172,11 +2273,16 @@ def _fetch_clinical_tracks(
     if not samples or not attributes:
         return []
     sample_set = set(samples)
-    patient_to_samples: dict[str, list[str]] = {}
-    for sid in samples:
-        pid = sample_to_patient.get(sid)
-        if pid:
-            patient_to_samples.setdefault(pid, []).append(sid)
+    resolved_s2p = dict(sample_to_patient)
+    resolved_from_db = False
+
+    def _patient_to_samples() -> dict[str, list[str]]:
+        mapping: dict[str, list[str]] = {}
+        for sid in samples:
+            pid = resolved_s2p.get(sid)
+            if pid:
+                mapping.setdefault(pid, []).append(sid)
+        return mapping
 
     tracks: list[dict] = []
     for attr in attributes:
@@ -2184,12 +2290,14 @@ def _fetch_clinical_tracks(
             attribute = _validate_attribute_name(attr)
         except ValueError:
             continue
-        rows = _query(f"""
+        rows = _query(
+            f"""
             SELECT sample_unique_id, patient_unique_id, attribute_value, type
             FROM clinical_data_derived
             WHERE {_scope_sql(study_id)}
-                AND attribute_name = '{attribute}'
-        """)
+                AND attribute_name = '{_escape_sql_string(attribute)}'
+        """
+        )
         values: dict[str, str] = {}
         patient_values: dict[str, str] = {}
         for row in rows:
@@ -2204,10 +2312,28 @@ def _fetch_clinical_tracks(
                 sid = row.get("sample_unique_id")
                 if sid and sid in sample_set:
                     values[sid] = val
+        if patient_values and not resolved_from_db:
+            missing_sids = [sid for sid in samples if sid not in resolved_s2p]
+            if missing_sids:
+                srows = _query(
+                    f"""
+                    SELECT sample_unique_id, patient_unique_id
+                    FROM sample_derived
+                    WHERE {_scope_sql(study_id)}
+                        AND sample_unique_id IN ({_sql_string_list(missing_sids)})
+                """
+                )
+                for r in srows:
+                    sid, pid = r.get("sample_unique_id"), r.get("patient_unique_id")
+                    if sid and pid:
+                        resolved_s2p[sid] = pid
+            resolved_from_db = True
         # Fall back to patient-level values for samples without a sample-level row.
-        for pid, val in patient_values.items():
-            for sid in patient_to_samples.get(pid, ()):
-                values.setdefault(sid, val)
+        if patient_values:
+            p2s = _patient_to_samples()
+            for pid, val in patient_values.items():
+                for sid in p2s.get(pid, ()):
+                    values.setdefault(sid, val)
         if not values:
             continue
         tracks.append(
@@ -2230,10 +2356,18 @@ def _oncoprint_gene_stats(
     stats = []
     for gene in genes:
         gene_cells = cells.get(gene, {})
-        altered = len(gene_cells)
-        prof = len(profiled.get(gene, set()))
+        prof_set = profiled.get(gene, set())
+        prof = len(prof_set)
+        # Intersect with the profiled set whenever panel coverage exists so an
+        # event on an unprofiled sample can never push freq_pct over 100%.
+        counted_cells = (
+            {sid: cell for sid, cell in gene_cells.items() if sid in prof_set}
+            if prof_set
+            else gene_cells
+        )
+        altered = len(counted_cells)
         by_type = {"mutation": 0, "amplification": 0, "deep_deletion": 0, "structural_variant": 0}
-        for cell in gene_cells.values():
+        for cell in counted_cells.values():
             if cell.get("mut"):
                 by_type["mutation"] += 1
             if cell.get("cna") == "amp":
@@ -2528,13 +2662,16 @@ def _fetch_lollipop_mutations(study_id, gene: str) -> list[dict]:
     event, so the caller can count *distinct samples* per protein change exactly.
     """
     mut_filter = ALTERATION_CONFIGS["mutation"]["event_filter"]
-    return _query(f"""
+    safe_gene = _escape_sql_string(gene)
+    return _query(
+        f"""
         SELECT sample_unique_id, mutation_variant, mutation_type, cancer_study_identifier
         FROM genomic_event_derived
         WHERE {_scope_sql(study_id)}
-            AND hugo_gene_symbol = '{gene}'
+            AND hugo_gene_symbol = '{safe_gene}'
             AND ({mut_filter})
-    """)
+    """
+    )
 
 
 # --- Protein regions (Pfam domains via Genome Nexus, or explicit codon ranges) ---
@@ -2546,9 +2683,13 @@ def _fetch_lollipop_mutations(study_id, gene: str) -> list[dict]:
 
 GENOME_NEXUS_API = ui.GENOME_NEXUS_ORIGIN
 GENOME_NEXUS_TIMEOUT_SECS = 10
+GENOME_NEXUS_MAX_BYTES = 2_000_000
+MAX_GENOME_NEXUS_CACHE = 512
+_PFAM_ACCESSION_RE = re.compile(r"^PF\d+\Z")
 # Words that carry no domain identity ("the kinase domain" = "kinase").
 _DOMAIN_STOPWORDS = frozenset({"domain", "domains", "region", "the", "of", "a", "an", "motif"})
-_GENOME_NEXUS_CACHE: dict[str, object] = {}
+_GENOME_NEXUS_CACHE: OrderedDict[str, object] = OrderedDict()
+_GENOME_NEXUS_LOCK = threading.Lock()
 
 
 def _genome_nexus_get(path: str):
@@ -2560,8 +2701,18 @@ def _genome_nexus_get(path: str):
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=GENOME_NEXUS_TIMEOUT_SECS) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as e:
+            raw = response.read(GENOME_NEXUS_MAX_BYTES + 1)
+            if len(raw) > GENOME_NEXUS_MAX_BYTES:
+                raise ValueError("Genome Nexus response exceeded maximum allowed size.")
+            return json.loads(raw.decode("utf-8"))
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        TimeoutError,
+        OSError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+    ) as e:
         raise ValueError(
             f"Could not reach Genome Nexus ({url}) to resolve protein domains: {e}. Pass the "
             "codon range explicitly with protein_range=[start, end] instead."
@@ -2569,15 +2720,24 @@ def _genome_nexus_get(path: str):
 
 
 def _genome_nexus_cached(path: str):
-    if path not in _GENOME_NEXUS_CACHE:
-        _GENOME_NEXUS_CACHE[path] = _genome_nexus_get(path)
-    return _GENOME_NEXUS_CACHE[path]
+    with _GENOME_NEXUS_LOCK:
+        if path in _GENOME_NEXUS_CACHE:
+            _GENOME_NEXUS_CACHE.move_to_end(path)
+            return _GENOME_NEXUS_CACHE[path]
+    value = _genome_nexus_get(path)
+    with _GENOME_NEXUS_LOCK:
+        _GENOME_NEXUS_CACHE[path] = value
+        _GENOME_NEXUS_CACHE.move_to_end(path)
+        while len(_GENOME_NEXUS_CACHE) > MAX_GENOME_NEXUS_CACHE:
+            _GENOME_NEXUS_CACHE.popitem(last=False)
+    return value
 
 
 def _pfam_domains(gene: str) -> dict:
     """Canonical transcript, protein length and named Pfam domains of a gene."""
+    quoted_gene = urllib.parse.quote(_validate_gene_symbol(gene), safe="")
     transcript = _genome_nexus_cached(
-        f"/ensembl/canonical-transcript/hgnc/{gene}?isoformOverrideSource=mskcc"
+        f"/ensembl/canonical-transcript/hgnc/{quoted_gene}?isoformOverrideSource=mskcc"
     )
     if not isinstance(transcript, dict) or not transcript.get("transcriptId"):
         raise ValueError(
@@ -2588,9 +2748,15 @@ def _pfam_domains(gene: str) -> dict:
     for d in transcript.get("pfamDomains") or []:
         accession = d.get("pfamDomainId")
         start, end = d.get("pfamDomainStart"), d.get("pfamDomainEnd")
-        if not accession or start is None or end is None:
+        if (
+            not isinstance(accession, str)
+            or not _PFAM_ACCESSION_RE.match(accession)
+            or start is None
+            or end is None
+        ):
             continue
-        info = _genome_nexus_cached(f"/pfam/domain/{accession}")
+        quoted_acc = urllib.parse.quote(accession, safe="")
+        info = _genome_nexus_cached(f"/pfam/domain/{quoted_acc}")
         info = info if isinstance(info, dict) else {}
         domains.append(
             {
@@ -2685,6 +2851,7 @@ def _build_lollipop_payload(
     protein_range: list[int] | None = None,
 ) -> dict:
     """Assemble the mutation-lollipop data contract consumed by the widget."""
+    gene = _validate_gene_symbol(gene)
     scope = _scope_of(study_id)
     warnings: list[str] = []
     region = _resolve_protein_region(gene, domain, protein_range)
@@ -2740,7 +2907,9 @@ def _build_lollipop_payload(
         for r in rows:
             start, end = aq.protein_range(r.get("mutation_variant"))
             if start is None or end is None:
-                unplaceable.add(r.get("sample_unique_id"))
+                sid = r.get("sample_unique_id")
+                if sid:
+                    unplaceable.add(sid)
                 continue
             if any(start <= hi and end >= lo for lo, hi in region["ranges"]):
                 kept.append(r)
@@ -2755,7 +2924,13 @@ def _build_lollipop_payload(
                     if mutated_anywhere
                     else None
                 ),
-                "n_protein_changes_in_region": len({r.get("mutation_variant") for r in kept}),
+                "n_protein_changes_in_region": len(
+                    {
+                        aq.normalize_protein_change(r.get("mutation_variant"))
+                        for r in kept
+                        if r.get("mutation_variant")
+                    }
+                ),
                 "n_samples_unplaceable": len(unplaceable - in_region),
             }
         )
@@ -2797,16 +2972,18 @@ def _build_lollipop_payload(
             unmapped_samples.add(sid)
             continue
         cls = _mutation_class(row.get("mutation_type"))
-        rec = by_change.get(variant)
+        clean_label = _clean_protein_change(variant)
+        change_key = clean_label.upper()
+        rec = by_change.get(change_key)
         if rec is None:
             rec = {
-                "protein_change": _clean_protein_change(variant),
+                "protein_change": clean_label,
                 "position": pos,
                 "samples": set(),
                 "class": cls,
                 "types": set(),
             }
-            by_change[variant] = rec
+            by_change[change_key] = rec
         rec["samples"].add(sid)
         rec["class"] = _more_severe_mut(rec["class"], cls)
         mtype = row.get("mutation_type")
@@ -2826,6 +3003,12 @@ def _build_lollipop_payload(
     # Sort by recurrence (desc) then position so truncation keeps the hotspots;
     # the widget re-sorts by position for drawing.
     mutations.sort(key=lambda m: (-m["count"], m["position"]))
+    # Compute class_counts and max_position over ALL distinct changes before truncation.
+    class_counts: dict[str, int] = {}
+    max_pos = 0
+    for m in mutations:
+        class_counts[m["class"]] = class_counts.get(m["class"], 0) + 1
+        max_pos = max(max_pos, m["position"])
     n_distinct = len(mutations)
     if n_distinct > MAX_LOLLIPOP_MUTATIONS:
         mutations = mutations[:MAX_LOLLIPOP_MUTATIONS]
@@ -2833,12 +3016,6 @@ def _build_lollipop_payload(
             f"{n_distinct} distinct protein changes found; showing the "
             f"{MAX_LOLLIPOP_MUTATIONS} most recurrent."
         )
-
-    class_counts: dict[str, int] = {}
-    max_pos = 0
-    for m in mutations:
-        class_counts[m["class"]] = class_counts.get(m["class"], 0) + 1
-        max_pos = max(max_pos, m["position"])
 
     payload["mutations"] = mutations
     payload["class_counts"] = class_counts
@@ -2851,10 +3028,12 @@ def _build_lollipop_payload(
             sid = row.get("sample_unique_id")
             if sid:
                 by_study.setdefault(row.get("cancer_study_identifier") or "unknown", set()).add(sid)
+        sorted_studies = sorted(by_study.items(), key=lambda kv: -len(kv[1]))
         payload["by_study"] = [
-            {"study_id": k, "n_samples_mutated": len(v)}
-            for k, v in sorted(by_study.items(), key=lambda kv: -len(kv[1]))[:15]
+            {"study_id": k, "n_samples_mutated": len(v)} for k, v in sorted_studies[:15]
         ]
+        if len(sorted_studies) > 15:
+            payload["by_study_truncated"] = True
     # The lollipop has no profiled denominator (it plots counts, not rates), so
     # the sample universe it ran over is exactly the mutated samples it counted.
     payload["cohort"] = _cohort_block(scope, cohort, len(all_samples), None, warnings)
@@ -2910,7 +3089,8 @@ def _resolve_cooccurrence_genes(study_id, genes: list[str] | None) -> list[str]:
         return resolved[:MAX_COOCCURRENCE_GENES]
 
     combined = _oncoprint_event_filter(list(COOCCURRENCE_ALTERATION_TYPES))
-    rows = _query(f"""
+    rows = _query(
+        f"""
         SELECT hugo_gene_symbol, COUNT(DISTINCT sample_unique_id) AS altered_samples
         FROM genomic_event_derived
         WHERE {_scope_sql(study_id)}
@@ -2918,7 +3098,8 @@ def _resolve_cooccurrence_genes(study_id, genes: list[str] | None) -> list[str]:
         GROUP BY hugo_gene_symbol
         ORDER BY altered_samples DESC, hugo_gene_symbol ASC
         LIMIT {DEFAULT_COOCCURRENCE_GENES}
-    """)
+    """
+    )
     return [r["hugo_gene_symbol"] for r in rows if r.get("hugo_gene_symbol")]
 
 
@@ -2929,22 +3110,26 @@ def _sample_strata(scope, attribute: str) -> dict[str, str]:
     patient-level attributes fan out to every sample of the patient.
     """
     if attribute == STRATIFY_BY_STUDY:
-        rows = _query(f"""
+        rows = _query(
+            f"""
             SELECT sample_unique_id, cancer_study_identifier
             FROM sample_derived
             WHERE {_scope_sql(scope)}
-        """)
+        """
+        )
         return {
             r["sample_unique_id"]: r["cancer_study_identifier"]
             for r in rows
             if r.get("sample_unique_id") and r.get("cancer_study_identifier")
         }
-    rows = _query(f"""
+    rows = _query(
+        f"""
         SELECT sample_unique_id, patient_unique_id, attribute_value, type
         FROM clinical_data_derived
         WHERE {_scope_sql(scope)}
             AND attribute_name = '{_validate_attribute_name(attribute)}'
-    """)
+    """
+    )
     strata: dict[str, str] = {}
     by_patient: dict[str, str] = {}
     for r in rows:
@@ -2957,11 +3142,13 @@ def _sample_strata(scope, attribute: str) -> dict[str, str]:
         elif r.get("sample_unique_id"):
             strata[r["sample_unique_id"]] = str(value)
     if by_patient:
-        samples = _query(f"""
+        samples = _query(
+            f"""
             SELECT sample_unique_id, patient_unique_id
             FROM sample_derived
             WHERE {_scope_sql(scope)}
-        """)
+        """
+        )
         for r in samples:
             sid, pid = r.get("sample_unique_id"), r.get("patient_unique_id")
             if sid and pid in by_patient:
@@ -3003,7 +3190,13 @@ def _cooccurrence_pair(
 
     p_value = fisher_exact_two_sided(a, b, c, d)
     expected_both = (a + b) * (a + c) / len(universe)
-    tendency = "Co-occurrence" if a > expected_both else "Mutual exclusivity"
+    degenerate = (a + b) == 0 or (c + d) == 0 or (a + c) == 0 or (b + d) == 0
+    if degenerate or a == expected_both:
+        tendency = "No association"
+    elif a > expected_both:
+        tendency = "Co-occurrence"
+    else:
+        tendency = "Mutual exclusivity"
     pair = {
         "gene_a": gene_a,
         "gene_b": gene_b,
@@ -3032,7 +3225,12 @@ def _cooccurrence_pair(
     log2_or = adjusted["log2_mh_odds_ratio"]
     pair["log2_odds_ratio"] = round(log2_or, 3)
     pair["p_value"] = adjusted["p_value"]
-    pair["tendency"] = "Co-occurrence" if log2_or > 0 else "Mutual exclusivity"
+    if adjusted["n_informative_strata"] == 0 or log2_or == 0.0:
+        pair["tendency"] = "No association"
+    elif log2_or > 0:
+        pair["tendency"] = "Co-occurrence"
+    else:
+        pair["tendency"] = "Mutual exclusivity"
     pair["test"] = adjusted["method"] or "no informative stratum"
     pair["n_strata_informative"] = adjusted["n_informative_strata"]
     return pair
@@ -3136,9 +3334,7 @@ def _build_cooccurrence_payload(
         # A pathway track is tested only on samples profiled for every one of its
         # genes: counting a sample whose panel lacks some member genes as
         # "unaltered in the pathway" would bias the table toward exclusivity.
-        profiled = {
-            t.label: set.intersection(*(by_gene[g] for g in t.genes)) for t in parsed
-        }
+        profiled = {t.label: set.intersection(*(by_gene[g] for g in t.genes)) for t in parsed}
         payload["alteration_types"] = [
             name
             for keyword, name in OQL_ALTERATION_NAMES.items()
@@ -3301,7 +3497,7 @@ def _build_cooccurrence_payload(
         warnings.append(
             f"{skipped} gene pair(s) skipped because the two genes share no profiled samples."
         )
-    if parsed is None and any(t != "mutation" for t in resolved_types):
+    if any(t != "mutation" for t in payload["alteration_types"]):
         warnings.append(
             "Copy-number/structural alterations are included, but profiling counts use "
             "mutation coverage; pairs involving genes without copy-number/SV profiling may "
@@ -3314,9 +3510,7 @@ def _build_cooccurrence_payload(
             analysed = set().union(*profiled.values()) if profiled else set()
             n_types = len({sample_types[sid] for sid in analysed if sid in sample_types})
         if n_types > 1 or not scope.single:
-            where = (
-                f"{n_types} cancer types" if n_types > 1 else f"{len(scope.study_ids)} studies"
-            )
+            where = f"{n_types} cancer types" if n_types > 1 else f"{len(scope.study_ids)} studies"
             warnings.append(
                 f"These tests pool samples from {where} and are NOT adjusted for tumour type: "
                 "genes that are each common in the same cancer type look co-occurring, and "
@@ -3375,22 +3569,25 @@ def _profiled_samples_sql(scope, genes: list[str], profiling_type: str) -> str:
 
 def _clinical_samples_sql(scope, attribute: str, values: list[str] | None, negate=False) -> str:
     """Samples whose attribute (sample- or patient-level) is in / not in ``values``."""
-    cond = (
-        f"upper(attribute_value) {'NOT ' if negate else ''}IN ({_cohort_value_sql(values)})"
-        if values is not None
-        else "attribute_value != ''"
-    )
-    patient_cond = cond.replace("attribute_value", "c.attribute_value")
+    safe_attr = _escape_sql_string(attribute)
+
+    def _cond(col: str) -> str:
+        if values is None:
+            return f"{col} != ''"
+        return f"upper({col}) {'NOT ' if negate else ''}IN ({_cohort_value_sql(values)})"
+
+    sample_cond = _cond("attribute_value")
+    patient_cond = _cond("c.attribute_value")
     return f"""SELECT sample_unique_id FROM clinical_data_derived
-            WHERE {_scope_sql(scope)} AND attribute_name = '{attribute}'
-                AND sample_unique_id != '' AND attribute_value != '' AND {cond}
+            WHERE {_scope_sql(scope)} AND attribute_name = '{safe_attr}'
+                AND sample_unique_id != '' AND attribute_value != '' AND {sample_cond}
             UNION ALL
             SELECT s.sample_unique_id AS sample_unique_id
             FROM sample_derived s
             JOIN clinical_data_derived c ON c.patient_unique_id = s.patient_unique_id
             WHERE {_scope_sql(scope, "s.cancer_study_identifier")}
                 AND {_scope_sql(scope, "c.cancer_study_identifier")}
-                AND c.attribute_name = '{attribute}' AND c.sample_unique_id = ''
+                AND c.attribute_name = '{safe_attr}' AND c.sample_unique_id = ''
                 AND c.attribute_value != '' AND {patient_cond}"""
 
 
@@ -3405,7 +3602,7 @@ def _parse_enrichment_group(spec, label: str) -> dict:
         tracks = _as_track_list(spec, label)
         return {"kind": "oql", "tracks": tracks}
     raise ValueError(
-        f"{label} must be an OQL alteration (e.g. \"TP53: MUT\"), a list of OQL strings "
+        f'{label} must be an OQL alteration (e.g. "TP53: MUT"), a list of OQL strings '
         'that must all hold, or a clinical attribute filter such as {"SAMPLE_TYPE": '
         '["Metastasis"]}.'
     )
@@ -3422,7 +3619,7 @@ def _group_condition_sql(scope, group: dict) -> tuple[str, str, list[str]]:
     for track in group["tracks"]:
         parts.append(
             "sample_unique_id IN (SELECT sample_unique_id FROM genomic_event_derived "
-            f"WHERE {_scope_sql(scope)} AND {aq.track_sql_predicate(track)})"
+            f"WHERE {_scope_sql(scope)} AND off_panel = 0 AND {aq.track_sql_predicate(track)})"
         )
         genes.extend(g for g in track.genes if g not in genes)
     return " AND ".join(parts), " AND ".join(t.text for t in group["tracks"]), genes
@@ -3485,10 +3682,13 @@ def _build_enrichment_payload(
     a_cond, a_def, a_genes = _group_condition_sql(scope, a)
     if b is not None:
         b_cond, b_def, b_genes = _group_condition_sql(scope, b)
-        if b["kind"] == "oql":
-            b_cond = f"{b_cond} AND {_group_profiled_sql(scope, b)}"
-        a_members = f"({a_cond}) AND NOT ({b_cond})"
-        b_members = f"({b_cond}) AND NOT ({a_cond})"
+        # Exclude overlap using the raw alteration/clinical conditions, and apply
+        # profiling guards symmetrically so swapping group_a and group_b gives
+        # identical sample counts and p-values.
+        a_prof = f" AND {_group_profiled_sql(scope, a)}" if a["kind"] == "oql" else ""
+        b_prof = f" AND {_group_profiled_sql(scope, b)}" if b["kind"] == "oql" else ""
+        a_members = f"({a_cond}) AND NOT ({b_cond}){a_prof}"
+        b_members = f"({b_cond}) AND NOT ({a_cond}){b_prof}"
         overlap_note = "Samples meeting both definitions are excluded from both groups."
     elif a["kind"] == "oql":
         profiled = _group_profiled_sql(scope, a)
@@ -3502,7 +3702,7 @@ def _build_enrichment_payload(
         b_members = (
             "sample_unique_id IN ("
             + _clinical_samples_sql(scope, a["attribute"], a["values"], negate=True)
-            + ")"
+            + f") AND NOT ({a_cond})"
         )
         b_def = f"{a['attribute']} not in {a['values']}"
         b_genes = []
@@ -3527,19 +3727,22 @@ def _build_enrichment_payload(
             FROM sample_derived WHERE {_scope_sql(scope)}
         )"""
     elif stratify_by:
+        safe_strat = _escape_sql_string(stratify_by)
         strata_cte = f""",
         strata AS (
-            SELECT sample_unique_id, any(stratum) AS stratum FROM (
-                SELECT sample_unique_id, attribute_value AS stratum FROM clinical_data_derived
-                WHERE {_scope_sql(scope)} AND attribute_name = '{stratify_by}'
+            SELECT sample_unique_id, argMin(stratum, prio) AS stratum FROM (
+                SELECT sample_unique_id, attribute_value AS stratum, 0 AS prio
+                FROM clinical_data_derived
+                WHERE {_scope_sql(scope)} AND attribute_name = '{safe_strat}'
                     AND sample_unique_id != '' AND attribute_value != ''
                 UNION ALL
-                SELECT s.sample_unique_id AS sample_unique_id, c.attribute_value AS stratum
+                SELECT s.sample_unique_id AS sample_unique_id,
+                       c.attribute_value AS stratum, 1 AS prio
                 FROM clinical_data_derived c
                 JOIN sample_derived s ON c.patient_unique_id = s.patient_unique_id
                 WHERE {_scope_sql(scope, "c.cancer_study_identifier")}
                     AND {_scope_sql(scope, "s.cancer_study_identifier")}
-                    AND c.attribute_name = '{stratify_by}' AND c.sample_unique_id = ''
+                    AND c.attribute_name = '{safe_strat}' AND c.sample_unique_id = ''
                     AND c.attribute_value != ''
             )
             GROUP BY sample_unique_id
@@ -3551,13 +3754,15 @@ def _build_enrichment_payload(
     )
     stratum_col = "st.stratum" if stratify_by else "''"
 
-    sizes = _query(f"""
+    sizes = _query(
+        f"""
         WITH {groups_cte}{strata_cte}
         SELECT g.grp AS grp, {stratum_col} AS stratum, uniqExact(g.sample_unique_id) AS n
         FROM groups g
         {strata_join}
         GROUP BY grp, stratum
-    """)
+    """
+    )
     n_group: dict[str, dict[str, int]] = {"A": {}, "B": {}}
     for row in sizes:
         if row.get("grp") in n_group:
@@ -3594,6 +3799,8 @@ def _build_enrichment_payload(
     if overlap_note:
         payload["notes"] += " " + overlap_note
     if not n_a or not n_b:
+        payload["notes"] = payload["notes"].replace("{n}", "0")
+        payload["cohort"] = _cohort_block(scope, cohort, n_a + n_b, None, warnings)
         payload["error"] = _unknown_study_error(scope) or (
             f"Group A has {n_a} and group B has {n_b} samples in {scope.label}; both need "
             "samples. Check the definitions (and that the genes are profiled in these studies)."
@@ -3603,7 +3810,8 @@ def _build_enrichment_payload(
     alt_filter = config["event_filter"]
     if only_genes:
         alt_filter += f" AND e.hugo_gene_symbol IN ({_sql_string_list(only_genes)})"
-    altered_rows = _query(f"""
+    altered_rows = _query(
+        f"""
         WITH {groups_cte}{strata_cte}
         SELECT e.hugo_gene_symbol AS gene, {stratum_col} AS stratum,
                uniqExactIf(e.sample_unique_id, g.grp = 'A') AS a,
@@ -3615,9 +3823,12 @@ def _build_enrichment_payload(
             AND {alt_filter}
             AND e.off_panel = 0
         GROUP BY gene, stratum
-    """)
+    """
+    )
     ptype = config["profiling_type"]
+    only_genes_sql = _sql_string_list(only_genes) if only_genes else ""
     if ptype == "MUTATION_EXTENDED":
+        wes_sub = f"SELECT sample_unique_id FROM mutation_wes_coverage WHERE {_scope_sql(scope)}"
         wes_from = f"""FROM mutation_wes_coverage w
             JOIN groups g ON w.sample_unique_id = g.sample_unique_id
             {strata_join}
@@ -3625,10 +3836,18 @@ def _build_enrichment_payload(
         panel_from = f"""FROM mutation_panel_gene_coverage c
             JOIN groups g ON c.sample_unique_id = g.sample_unique_id
             {strata_join}
-            WHERE {_scope_sql(scope, "c.cancer_study_identifier")}"""
+            WHERE {_scope_sql(scope, "c.cancer_study_identifier")}
+                AND c.sample_unique_id NOT IN ({wes_sub})"""
+        if only_genes:
+            panel_from += f"\n                AND c.hugo_gene_symbol IN ({only_genes_sql})"
         panel_gene = "c.hugo_gene_symbol"
         panel_sample = "c.sample_unique_id"
     else:
+        wes_sub = (
+            "SELECT sample_unique_id FROM sample_to_gene_panel_derived "
+            f"WHERE {_scope_sql(scope)} AND alteration_type = '{ptype}' "
+            "AND gene_panel_id = 'WES'"
+        )
         wes_from = f"""FROM sample_to_gene_panel_derived w
             JOIN groups g ON w.sample_unique_id = g.sample_unique_id
             {strata_join}
@@ -3641,10 +3860,14 @@ def _build_enrichment_payload(
             JOIN groups g ON stgp.sample_unique_id = g.sample_unique_id
             {strata_join}
             WHERE {_scope_sql(scope, "stgp.cancer_study_identifier")}
-                AND stgp.alteration_type = '{ptype}'"""
+                AND stgp.alteration_type = '{ptype}'
+                AND stgp.sample_unique_id NOT IN ({wes_sub})"""
+        if only_genes:
+            panel_from += f"\n                AND gn.hugo_gene_symbol IN ({only_genes_sql})"
         panel_gene = "gn.hugo_gene_symbol"
         panel_sample = "stgp.sample_unique_id"
-    profiled_rows = _query(f"""
+    profiled_rows = _query(
+        f"""
         WITH {groups_cte}{strata_cte}
         SELECT gene, grp, stratum, n FROM (
             SELECT '*' AS gene, g.grp AS grp, {stratum_col} AS stratum,
@@ -3657,7 +3880,8 @@ def _build_enrichment_payload(
             {panel_from}
             GROUP BY gene, grp, stratum
         )
-    """)
+    """
+    )
 
     wes: dict[str, dict[str, int]] = {"A": {}, "B": {}}
     panel: dict[str, dict[str, dict[str, int]]] = {}
@@ -3669,6 +3893,7 @@ def _build_enrichment_payload(
             wes[grp][stratum] = wes[grp].get(stratum, 0) + n
         elif row.get("gene"):
             panel.setdefault(row["gene"], {"A": {}, "B": {}})[grp][stratum] = n
+    defining = set(a_genes) | set(b_genes)
     altered: dict[str, dict[str, tuple[int, int]]] = {}
     burden = {"A": 0, "B": 0}
     for row in altered_rows:
@@ -3677,10 +3902,10 @@ def _build_enrichment_payload(
             continue
         ca, cc = _as_int(row.get("a")), _as_int(row.get("c"))
         altered.setdefault(gene, {})[str(row.get("stratum", ""))] = (ca, cc)
-        burden["A"] += ca
-        burden["B"] += cc
+        if gene not in defining:
+            burden["A"] += ca
+            burden["B"] += cc
 
-    defining = set(a_genes) | set(b_genes)
     if only_genes:
         # Named genes are always reported, including ones never altered here.
         for gene in only_genes:
@@ -3729,9 +3954,10 @@ def _build_enrichment_payload(
         }
         if stratify_by:
             adjusted = stratified_association_test(tables)
+            raw_or = adjusted["log2_mh_odds_ratio"]
             entry.update(
                 {
-                    "log2_odds_ratio": round(adjusted["log2_mh_odds_ratio"], 3),
+                    "log2_odds_ratio": round(raw_or, 3),
                     "p_value": adjusted["p_value"],
                     "test": adjusted["method"] or "no informative stratum",
                     "crude_log2_odds_ratio": round(crude_or, 3),
@@ -3739,8 +3965,9 @@ def _build_enrichment_payload(
                 }
             )
         else:
-            entry.update({"log2_odds_ratio": round(crude_or, 3), "p_value": crude_p})
-        entry["enriched_in"] = "A" if entry["log2_odds_ratio"] > 0 else "B"
+            raw_or = crude_or
+            entry.update({"log2_odds_ratio": round(raw_or, 3), "p_value": crude_p})
+        entry["enriched_in"] = "A" if raw_or > 0 else ("B" if raw_or < 0 else "none")
         results.append(entry)
 
     qvalues = benjamini_hochberg([r["p_value"] for r in results])
@@ -3773,22 +4000,23 @@ def _build_enrichment_payload(
             f"{', '.join(sorted(defining))} define the groups and were not tested (they are "
             "enriched by construction)."
         )
-    mean_a = burden["A"] / n_a
-    mean_b = burden["B"] / n_b
-    payload["alteration_burden"] = {
-        "mean_altered_genes_per_sample_a": round(mean_a, 2),
-        "mean_altered_genes_per_sample_b": round(mean_b, 2),
-    }
-    ratio = max(mean_a, mean_b) / min(mean_a, mean_b) if min(mean_a, mean_b) > 0 else None
-    payload["alteration_burden"]["ratio"] = round(ratio, 2) if ratio else None
-    if ratio and ratio > ENRICHMENT_BURDEN_RATIO_WARN:
-        heavier = "A" if mean_a > mean_b else "B"
-        warnings.append(
-            f"Group {heavier} carries {ratio:.2f}x more altered genes per sample, so large or "
-            f"passenger-rich genes (e.g. TTN, MUC16, CSMD3) will look enriched in {heavier} "
-            "without any biological interaction. Treat such hits with caution, restrict the "
-            "cohort (e.g. exclude hypermutated tumours) or compare within cancer types."
-        )
+    if not only_genes:
+        mean_a = burden["A"] / n_a
+        mean_b = burden["B"] / n_b
+        payload["alteration_burden"] = {
+            "mean_altered_genes_per_sample_a": round(mean_a, 2),
+            "mean_altered_genes_per_sample_b": round(mean_b, 2),
+        }
+        ratio = max(mean_a, mean_b) / min(mean_a, mean_b) if min(mean_a, mean_b) > 0 else None
+        payload["alteration_burden"]["ratio"] = round(ratio, 2) if ratio else None
+        if ratio and ratio > ENRICHMENT_BURDEN_RATIO_WARN:
+            heavier = "A" if mean_a > mean_b else "B"
+            warnings.append(
+                f"Group {heavier} carries {ratio:.2f}x more altered genes per sample, so large or "
+                f"passenger-rich genes (e.g. TTN, MUC16, CSMD3) will look enriched in {heavier} "
+                "without any biological interaction. Treat such hits with caution, restrict the "
+                "cohort (e.g. exclude hypermutated tumours) or compare within cancer types."
+            )
     if stratify_by:
         stratum_sizes: dict[str, int] = {}
         for grp in ("A", "B"):
@@ -3809,6 +4037,10 @@ def _build_enrichment_payload(
             "cancer-type mix differs (report both). Samples without a value are not in any group."
         )
     payload["cohort"] = _cohort_block(scope, cohort, n_a + n_b, None, warnings)
+    if not scope.single:
+        overlap = _scope_overlap_warning(scope)
+        if overlap:
+            warnings.append(overlap)
     if not stratify_by:
         spread = payload["cohort"].get("n_cancer_types") or 0
         if spread > 1 or not scope.single:
@@ -3836,12 +4068,7 @@ _CODON_RE = re.compile(r"^([ACGTacgt]*)\s*(?:>|/)\s*([ACGTacgt]*)$")
 _GENETIC_CODE = {
     a + b + c: aa
     for (a, b, c), aa in zip(
-        (
-            (x, y, z)
-            for x in "TCAG"
-            for y in "TCAG"
-            for z in "TCAG"
-        ),
+        ((x, y, z) for x in "TCAG" for y in "TCAG" for z in "TCAG"),
         "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
         strict=True,
     )
@@ -3857,7 +4084,9 @@ COPY_NUMBER_STATES = {
 }
 
 
-def _mutation_rows_sql(scope, genes: list[str], extra_columns: str = "") -> str:
+def _mutation_rows_sql(
+    scope, genes: list[str], extra_columns: str = "", include_driver: bool = False
+) -> str:
     """Per-event rows from the MAF-level tables, with genomic_event_derived column names.
 
     Aliasing the columns this way lets alteration_query's compiled predicates run
@@ -3867,6 +4096,28 @@ def _mutation_rows_sql(scope, genes: list[str], extra_columns: str = "") -> str:
     """
     gene_list = _sql_string_list(genes)
     entrez = f"SELECT entrez_gene_id FROM gene WHERE hugo_gene_symbol IN ({gene_list})"
+    driver_col = (
+        "coalesce(ada.driver_filter, '') AS driver_filter"
+        if include_driver
+        else "'' AS driver_filter"
+    )
+    driver_join = (
+        f"""
+            LEFT JOIN (
+                SELECT alteration_event_id, genetic_profile_id, sample_id,
+                       anyIf(driver_filter, driver_filter != '') AS driver_filter
+                FROM alteration_driver_annotation
+                WHERE sample_id IN (
+                    SELECT internal_id FROM sample_derived WHERE {_scope_sql(scope)}
+                )
+                GROUP BY alteration_event_id, genetic_profile_id, sample_id
+            ) ada
+                ON ada.alteration_event_id = m.mutation_event_id
+                AND ada.genetic_profile_id = m.genetic_profile_id
+                AND ada.sample_id = m.sample_id"""
+        if include_driver
+        else ""
+    )
     return f"""SELECT s.sample_unique_id AS sample_unique_id,
                    s.patient_unique_id AS patient_unique_id,
                    s.cancer_study_identifier AS cancer_study_identifier,
@@ -3875,7 +4126,7 @@ def _mutation_rows_sql(scope, genes: list[str], extra_columns: str = "") -> str:
                    coalesce(me.protein_change, '') AS mutation_variant,
                    coalesce(me.mutation_type, '') AS mutation_type,
                    coalesce(m.mutation_status, '') AS mutation_status,
-                   coalesce(ada.driver_filter, '') AS driver_filter,
+                   {driver_col},
                    CAST(NULL AS Nullable(Int8)) AS cna_alteration{extra_columns}
             FROM mutation m
             JOIN (
@@ -3887,12 +4138,8 @@ def _mutation_rows_sql(scope, genes: list[str], extra_columns: str = "") -> str:
             ) s ON m.sample_id = s.internal_id
             JOIN (
                 SELECT entrez_gene_id, hugo_gene_symbol FROM gene
-                WHERE hugo_gene_symbol IN ({_sql_string_list(genes)})
-            ) g ON me.entrez_gene_id = g.entrez_gene_id
-            LEFT JOIN alteration_driver_annotation ada
-                ON ada.alteration_event_id = m.mutation_event_id
-                AND ada.genetic_profile_id = m.genetic_profile_id
-                AND ada.sample_id = m.sample_id
+                WHERE hugo_gene_symbol IN ({gene_list})
+            ) g ON me.entrez_gene_id = g.entrez_gene_id{driver_join}
             WHERE m.entrez_gene_id IN ({entrez})"""
 
 
@@ -3930,27 +4177,6 @@ def _build_nucleotide_payload(
     except (TypeError, ValueError) as e:
         raise ValueError("max_rows must be an integer.") from e
     cohort_samples = _cohort_sample_ids(scope, cohort)
-    extra = """,
-                   coalesce(me.variant_type, '') AS variant_class,
-                   coalesce(me.chr, '') AS chromosome,
-                   me.start_position AS start_position,
-                   me.end_position AS end_position,
-                   coalesce(me.reference_allele, '') AS reference_allele,
-                   coalesce(me.tumor_seq_allele, '') AS tumor_allele,
-                   coalesce(me.codon_change, '') AS codon_change,
-                   coalesce(me.ncbi_build, '') AS genome_build,
-                   coalesce(me.refseq_mrna_id, '') AS refseq_mrna_id"""
-    where = " AND ".join(["lower(mutation_status) != 'uncalled'", *filters])
-    rows = _query(f"""
-        SELECT sample_unique_id, cancer_study_identifier, mutation_variant, mutation_type,
-               variant_class, chromosome, start_position, end_position, reference_allele,
-               tumor_allele, codon_change, genome_build, refseq_mrna_id
-        FROM ({_mutation_rows_sql(scope, [gene], extra)})
-        WHERE {where}
-    """)
-    if cohort_samples is not None:
-        rows = [r for r in rows if r.get("sample_unique_id") in cohort_samples]
-
     payload: dict = {
         "kind": NUCLEOTIDE_KIND,
         "gene": gene,
@@ -3972,7 +4198,36 @@ def _build_nucleotide_payload(
         ),
     }
     warnings: list[str] = payload["warnings"]
-    payload["cohort"] = _cohort_block(scope, cohort, None, None, warnings)
+    if cohort is not None and not cohort_samples:
+        payload["cohort"] = _cohort_block(scope, cohort, 0, None, warnings)
+        payload["error"] = _unknown_study_error(scope) or _cohort_empty_error(
+            scope, cohort, "samples"
+        )
+        return payload
+
+    extra = """,
+                   coalesce(me.variant_type, '') AS variant_class,
+                   coalesce(me.chr, '') AS chromosome,
+                   me.start_position AS start_position,
+                   me.end_position AS end_position,
+                   coalesce(me.reference_allele, '') AS reference_allele,
+                   coalesce(me.tumor_seq_allele, '') AS tumor_allele,
+                   coalesce(me.codon_change, '') AS codon_change,
+                   coalesce(me.ncbi_build, '') AS genome_build,
+                   coalesce(me.refseq_mrna_id, '') AS refseq_mrna_id"""
+    where = " AND ".join(["lower(coalesce(mutation_status, '')) != 'uncalled'", *filters])
+    rows = _query(
+        f"""
+        SELECT sample_unique_id, cancer_study_identifier, mutation_variant, mutation_type,
+               variant_class, chromosome, start_position, end_position, reference_allele,
+               tumor_allele, codon_change, genome_build, refseq_mrna_id
+        FROM ({_mutation_rows_sql(scope, [gene], extra)})
+        WHERE {where}
+    """
+    )
+    if cohort_samples is not None:
+        rows = [r for r in rows if r.get("sample_unique_id") in cohort_samples]
+
     synonymous = None
     if len(ref) == 3 and len(alt) == 3:
         aa_ref, aa_alt = _GENETIC_CODE.get(ref), _GENETIC_CODE.get(alt)
@@ -3980,58 +4235,68 @@ def _build_nucleotide_payload(
             synonymous = aa_ref == aa_alt
             described["codon_amino_acids"] = f"{aa_ref}>{aa_alt}"
     if not rows:
-        unknown = _unknown_study_error(scope) if cohort is None else None
+        payload["cohort"] = _cohort_block(scope, cohort, 0, None, warnings)
+        unknown = _unknown_study_error(scope)
         if unknown:
             payload["error"] = unknown
             return payload
-        silent = _query(f"""
-            SELECT countIf(mutation_type = 'Silent') AS silent, count() AS total
-            FROM genomic_event_derived
-            WHERE {_scope_sql(scope)} AND variant_type = 'mutation'
-        """)
-        n_silent = _as_int(silent[0].get("silent")) if silent else 0
         message = f"No {gene} mutation matches {described or 'the request'} in {scope.label}."
-        if synonymous or (protein_change and str(protein_change).strip()[-1:] == "="):
+        is_synonymous = bool(
+            synonymous or (protein_change and str(protein_change).strip()[-1:] == "=")
+        )
+        if is_synonymous:
+            silent = _query(
+                f"""
+                SELECT countIf(mutation_type = 'Silent') AS silent, count() AS total
+                FROM genomic_event_derived
+                WHERE {_scope_sql(scope)} AND variant_type = 'mutation'
+            """
+            )
+            n_silent = _as_int(silent[0].get("silent")) if silent else 0
             message += (
                 " The requested change is synonymous (silent); most studies drop silent "
                 f"mutations before loading ({n_silent} silent call(s) exist in this scope), so "
                 "zero here means filtered upstream, not absent in patients."
             )
+            payload["silent_mutations_in_scope"] = n_silent
         payload["error"] = message
-        payload["silent_mutations_in_scope"] = n_silent
         return payload
 
     groups: dict[tuple, dict] = {}
     for r in rows:
-        key = tuple(
-            r.get(k)
-            for k in (
-                "mutation_variant",
-                "codon_change",
-                "chromosome",
-                "start_position",
-                "end_position",
-                "reference_allele",
-                "tumor_allele",
-                "variant_class",
-                "mutation_type",
-                "genome_build",
-                "refseq_mrna_id",
-            )
+        raw_var = r.get("mutation_variant")
+        clean_var = _clean_protein_change(raw_var) if raw_var else None
+        key = (
+            clean_var.upper() if clean_var else None,
+            *(
+                r.get(k)
+                for k in (
+                    "codon_change",
+                    "chromosome",
+                    "start_position",
+                    "end_position",
+                    "reference_allele",
+                    "tumor_allele",
+                    "variant_class",
+                    "mutation_type",
+                    "genome_build",
+                    "refseq_mrna_id",
+                )
+            ),
         )
-        g = groups.setdefault(key, {"samples": set(), "studies": set(), "events": 0})
+        g = groups.setdefault(
+            key, {"label": clean_var, "samples": set(), "studies": set(), "events": 0}
+        )
         g["samples"].add(r.get("sample_unique_id"))
         g["studies"].add(r.get("cancer_study_identifier"))
         g["events"] += 1
-    all_samples = {r.get("sample_unique_id") for r in rows}
+    all_samples = {r.get("sample_unique_id") for r in rows if r.get("sample_unique_id")}
     variants = []
     for key, g in groups.items():
-        change, codon, chrom, start, end, ref_allele, tumor_allele, vclass, mtype, build, refseq = (
-            key
-        )
+        _, codon, chrom, start, end, ref_allele, tumor_allele, vclass, mtype, build, refseq = key
         variants.append(
             {
-                "protein_change": _clean_protein_change(change) if change else None,
+                "protein_change": g["label"],
                 "codon_change": codon or None,
                 "chromosome": chrom or None,
                 "start_position": start,
@@ -4050,11 +4315,16 @@ def _build_nucleotide_payload(
         )
     variants.sort(key=lambda v: (-v["n_samples"], str(v["protein_change"]), str(v["codon_change"])))
     by_codon: dict[str, set] = {}
+    missing = 0
     for r in rows:
-        by_codon.setdefault((r.get("codon_change") or "unknown").upper(), set()).add(
-            r.get("sample_unique_id")
-        )
-    payload["codon_changes"] = [
+        raw_codon = (r.get("codon_change") or "").strip()
+        if not raw_codon or raw_codon.upper() == "NA":
+            missing += 1
+            codon_key = "unknown"
+        else:
+            codon_key = raw_codon.upper()
+        by_codon.setdefault(codon_key, set()).add(r.get("sample_unique_id"))
+    codon_list = [
         {
             "codon_change": k,
             "n_samples": len(v),
@@ -4062,13 +4332,20 @@ def _build_nucleotide_payload(
         }
         for k, v in sorted(by_codon.items(), key=lambda kv: -len(kv[1]))
     ]
+    payload["codon_changes"] = codon_list[:max_rows]
+    if len(codon_list) > max_rows:
+        warnings.append(f"Showing {max_rows} of {len(codon_list)} distinct codon changes.")
     payload["variants"] = variants[:max_rows]
     payload["n_variants"] = len(variants)
     payload["n_samples"] = len(all_samples)
     payload["n_events"] = len(rows)
+    payload["cohort"] = _cohort_block(scope, cohort, len(all_samples), None, warnings)
+    if not scope.single:
+        overlap = _scope_overlap_warning(scope)
+        if overlap:
+            warnings.append(overlap)
     if len(variants) > max_rows:
         warnings.append(f"Showing {max_rows} of {len(variants)} distinct variants.")
-    missing = sum(1 for r in rows if not r.get("codon_change") or r["codon_change"].upper() == "NA")
     if missing:
         warnings.append(
             f"{missing} of {len(rows)} event(s) have no codon_change recorded; they appear under "
@@ -4095,55 +4372,95 @@ def _build_allele_frequency_payload(
             raise ValueError(
                 f"copy_number must be one of {', '.join(COPY_NUMBER_STATES)}; got '{copy_number}'."
             )
+    if isinstance(bins, bool):
+        raise ValueError("bins must be an integer.")
     try:
         bins = int(bins)
     except (TypeError, ValueError) as e:
         raise ValueError("bins must be an integer.") from e
+    if not 1 <= bins <= dstats.MAX_BINS:
+        raise ValueError(f"bins must be between 1 and {dstats.MAX_BINS}.")
+    group_by_attr = None
+    if group_by:
+        raw_gb = str(group_by).strip()
+        group_by_attr = (
+            STRATIFY_BY_STUDY
+            if raw_gb.upper() == STRATIFY_BY_STUDY
+            else _validate_attribute_name(raw_gb)
+        )
     genes = list(track.genes)
     warnings: list[str] = []
     profiles: dict[str, str] = {}
     cn_join = ""
     cn_select = ""
     if state is not None:
-        prof_rows = _query(f"""
+        prof_rows = _query(
+            f"""
             SELECT cs.cancer_study_identifier AS study, gp.stable_id AS stable_id
             FROM genetic_profile gp
             JOIN cancer_study cs ON gp.cancer_study_id = cs.cancer_study_id
             WHERE {_scope_sql(scope, "cs.cancer_study_identifier")}
                 AND gp.genetic_alteration_type = 'COPY_NUMBER_ALTERATION'
                 AND gp.datatype = 'DISCRETE'
-        """)
+            ORDER BY cs.cancer_study_identifier, gp.stable_id
+        """
+        )
+        candidates: dict[str, list[str]] = {}
         for r in prof_rows:
             study, stable = r.get("study"), str(r.get("stable_id") or "")
-            if study and stable.startswith(study + "_") and study not in profiles:
-                profiles[study] = stable[len(study) + 1 :]
+            if study and stable.startswith(study + "_"):
+                candidates.setdefault(study, []).append(stable[len(study) + 1 :])
+
+        def _cn_rank(ptype: str) -> tuple:
+            low = ptype.lower()
+            return (0 if "gistic" in low else 1, 0 if low == "cna" else 1, low)
+
+        for study, ptypes in candidates.items():
+            profiles[study] = sorted(ptypes, key=_cn_rank)[0]
         if not profiles:
+            unknown = _unknown_study_error(scope)
+            if unknown:
+                raise ValueError(unknown)
             raise ValueError(
                 f"No study in {scope.label} has a discrete (GISTIC-style) copy-number profile, "
                 "so the copy_number filter cannot be applied."
             )
-        pairs = ", ".join(f"('{s}', '{p}')" for s, p in sorted(profiles.items()))
+        pairs = ", ".join(
+            f"('{_escape_sql_string(s)}', '{_escape_sql_string(p)}')"
+            for s, p in sorted(profiles.items())
+        )
         cn_select = ", cn.cn_value AS cn_value"
         cn_join = f"""
         LEFT JOIN (
             SELECT sample_unique_id AS cn_sample, hugo_gene_symbol AS cn_gene,
-                   toInt32OrNull(alteration_value) AS cn_value
+                   any(toInt32OrNull(alteration_value)) AS cn_value
             FROM genetic_alteration_derived
             WHERE {_scope_sql(scope)}
                 AND (cancer_study_identifier, profile_type) IN ({pairs})
                 AND hugo_gene_symbol IN ({_sql_string_list(genes)})
+            GROUP BY sample_unique_id, hugo_gene_symbol
         ) cn ON cn.cn_sample = ev.sample_unique_id AND cn.cn_gene = ev.hugo_gene_symbol"""
     extra = """,
                    m.tumor_alt_count AS tumor_alt_count,
                    m.tumor_ref_count AS tumor_ref_count"""
-    rows = _query(f"""
+    cohort_sql_clause = ""
+    if cohort is not None:
+        c_attr, c_vals = _parse_cohort(cohort)
+        cohort_ids_sql = _clinical_samples_sql(scope, c_attr, c_vals)
+        cohort_sql_clause = f"\n            AND ev.sample_unique_id IN ({cohort_ids_sql})"
+    mut_rows_sql = _mutation_rows_sql(
+        scope, genes, extra, include_driver=aq.track_uses_driver(track)
+    )
+    rows = _query(
+        f"""
         SELECT ev.sample_unique_id AS sample_unique_id, ev.hugo_gene_symbol AS gene,
                ev.cancer_study_identifier AS study, ev.mutation_variant AS protein_change,
                ev.tumor_alt_count AS alt, ev.tumor_ref_count AS ref{cn_select}
-        FROM ({_mutation_rows_sql(scope, genes, extra)}) ev{cn_join}
-        WHERE {aq.track_sql_predicate(track)}
+        FROM ({mut_rows_sql}) ev{cn_join}
+        WHERE {aq.track_sql_predicate(track)}{cohort_sql_clause}
         LIMIT {MAX_VAF_EVENTS + 1}
-    """)
+    """
+    )
     if len(rows) > MAX_VAF_EVENTS:
         raise ValueError(
             f"More than {MAX_VAF_EVENTS} mutation events match; narrow the alteration or cohort."
@@ -4155,6 +4472,7 @@ def _build_allele_frequency_payload(
     no_depth = 0
     no_cn = 0
     wrong_cn = 0
+    no_cn_profile = 0
     uncovered_studies: set[str] = set()
     kept: list[dict] = []
     for r in rows:
@@ -4170,6 +4488,7 @@ def _build_allele_frequency_payload(
         if state is not None:
             if r.get("study") not in profiles:
                 uncovered_studies.add(r.get("study"))
+                no_cn_profile += 1
                 continue
             value = r.get("cn_value")
             if value is None:
@@ -4181,6 +4500,16 @@ def _build_allele_frequency_payload(
         kept.append({**r, "vaf": alt / (alt + ref)})
 
     title = f"{track.label} variant allele frequency"
+    counts_block = {
+        "n_mutations_matched": n_matched,
+        "n_excluded_no_read_counts": no_depth,
+        "n_excluded_no_copy_number_call": no_cn,
+        "n_excluded_other_copy_number": wrong_cn,
+        "n_mutations": len(kept),
+        "n_samples": len({r["sample_unique_id"] for r in kept}),
+    }
+    if no_cn_profile:
+        counts_block["n_excluded_no_copy_number_profile"] = no_cn_profile
     payload: dict = {
         "kind": "histogram",
         "title": title,
@@ -4208,14 +4537,7 @@ def _build_allele_frequency_payload(
                 else None
             ),
         },
-        "counts": {
-            "n_mutations_matched": n_matched,
-            "n_excluded_no_read_counts": no_depth,
-            "n_excluded_no_copy_number_call": no_cn,
-            "n_excluded_other_copy_number": wrong_cn,
-            "n_mutations": len(kept),
-            "n_samples": len({r["sample_unique_id"] for r in kept}),
-        },
+        "counts": counts_block,
         "bins": [],
         "stats": None,
         "reference_lines": [],
@@ -4228,6 +4550,10 @@ def _build_allele_frequency_payload(
         ),
     }
     payload["cohort"] = _cohort_block(scope, cohort, payload["counts"]["n_samples"], None, warnings)
+    if not scope.single:
+        overlap = _scope_overlap_warning(scope)
+        if overlap:
+            warnings.append(overlap)
     if uncovered_studies:
         warnings.append(
             f"{len(uncovered_studies)} study/studies without a discrete copy-number profile were "
@@ -4264,23 +4590,21 @@ def _build_allele_frequency_payload(
         f"{scope.label}{cn_text} · {len(kept)} mutations in "
         f"{payload['counts']['n_samples']} samples"
     )
-    if group_by:
-        attribute = (
-            STRATIFY_BY_STUDY
-            if str(group_by).strip().upper() == STRATIFY_BY_STUDY
-            else _validate_attribute_name(str(group_by).strip())
-        )
-        strata = _sample_strata(scope, attribute)
+    if group_by_attr:
+        strata = _sample_strata(scope, group_by_attr)
         buckets: dict[str, list[float]] = {}
         for r in kept:
             buckets.setdefault(strata.get(r["sample_unique_id"], "(no value)"), []).append(r["vaf"])
-        payload["group_by"] = attribute
-        payload["groups"] = [
+        payload["group_by"] = group_by_attr
+        all_groups = [
             {"name": name, **_rounded(dstats.describe(vals))}
             for name, vals in sorted(buckets.items(), key=lambda kv: -len(kv[1]))
-        ][:40]
+        ]
+        payload["groups"] = all_groups[:40]
+        if len(all_groups) > 40:
+            warnings.append(f"Showing the 40 largest of {len(all_groups)} {group_by_attr} groups.")
         payload["notes"] += (
-            f" 'groups' summarizes the same values per {attribute}; the chart is the pooled "
+            f" 'groups' summarizes the same values per {group_by_attr}; the chart is the pooled "
             "histogram (per-group violin or jitter plots are not rendered)."
         )
     return payload
@@ -4327,12 +4651,12 @@ COHORT_KEY_ONCOTREE = "ONCOTREE_CODE"
 COHORT_KEY_DETAILED = "CANCER_TYPE_DETAILED"
 COHORT_KEY_STUDY_TYPE = "STUDY_TYPE"  # whole study; cancer_study.type_of_cancer_id matched
 COHORT_KEY_ALL_SAMPLES = "ALL_SAMPLES"  # whole study; no cancer type requested
-VALID_PREFERENCE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_]+$")
+VALID_PREFERENCE_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_]+\Z")
 
 
 def _validate_preference_name(name: str) -> str:
     """Validate a cancer_study_query_preferences.preference_name for SQL use."""
-    if not name or not VALID_PREFERENCE_NAME_PATTERN.match(name):
+    if not isinstance(name, str) or not name or not VALID_PREFERENCE_NAME_PATTERN.match(name):
         raise ValueError(
             f"Invalid preference name '{name}'. Preference names may only contain "
             "alphanumeric characters and underscores (e.g. 'pan_cancer_tcga')."
@@ -4379,12 +4703,15 @@ def _round_p(p: float) -> float:
 
 
 def _oncotree_suggestions(term: str, entries: list[dict]) -> str:
-    """Up to five OncoTree entries whose name contains the term, for error messages."""
+    """Up to five OncoTree entries whose name, code, or legacy code matches."""
     t = term.strip().lower()
     hits = [
         e
         for e in entries
-        if t in (e.get("name") or "").lower() or (e.get("code") or "").lower().startswith(t)
+        if t in (e.get("name") or "").lower()
+        or (e.get("code") or "").lower().startswith(t)
+        or any(t == r.lower() for r in (e.get("revocations") or []))
+        or any(t == p.lower() for p in (e.get("precursors") or []))
     ]
     return ", ".join(f"{e['code']} ({e.get('name', '')})" for e in hits[:5])
 
@@ -4395,23 +4722,34 @@ def _resolve_cancer_type_codes(
     """Map the caller's cancer type(s) to OncoTree codes.
 
     Returns ``(requested, expanded, names)``: the codes as given (upper-cased),
-    the codes after subtype expansion, and the OncoTree names of the expanded
-    set -- the CANCER_TYPE_DETAILED fallback matches on those names. Accepts a
-    code ("LUAD"), an exact OncoTree name ("Lung Adenocarcinoma"), or a list of
-    either. Anything else raises ValueError with suggestions, because a typo
-    here would silently produce an empty cohort.
+    the codes after subtype expansion (plus any revoked/precursor aliases used
+    by legacy cBioPortal studies, e.g. ``GB`` -> ``GBM``), and the OncoTree
+    names of the expanded set -- the CANCER_TYPE_DETAILED fallback matches on
+    those names. Accepts a code ("LUAD"), a deprecated code ("GBM", "ALL"), an
+    exact OncoTree name ("Lung Adenocarcinoma", "Glioblastoma, IDH-Wildtype"),
+    or a list of either. Anything else raises ValueError with suggestions.
     """
-    if isinstance(cancer_type, str):
-        items = cancer_type.split(",")
-    elif isinstance(cancer_type, (list, tuple, set)):
-        items = list(cancer_type)
-    else:
-        raise ValueError("cancer_type must be an OncoTree code or a list of OncoTree codes.")
     entries = _load_oncotree_data()
     if not entries:
         raise ValueError("OncoTree data is not available; filter with cohort={...} instead.")
     by_code = {e["code"].upper(): e for e in entries if e.get("code")}
     by_name = {e["name"].strip().lower(): e for e in entries if e.get("name")}
+    by_legacy: dict[str, list[dict]] = {}
+    for e in entries:
+        for old in (e.get("revocations") or []) + (e.get("precursors") or []):
+            if old:
+                by_legacy.setdefault(str(old).upper(), []).append(e)
+
+    if isinstance(cancer_type, str):
+        whole = cancer_type.strip()
+        if whole.upper() in by_code or whole.lower() in by_name or whole.upper() in by_legacy:
+            items = [whole]
+        else:
+            items = cancer_type.split(",")
+    elif isinstance(cancer_type, (list, tuple, set)):
+        items = list(cancer_type)
+    else:
+        raise ValueError("cancer_type must be an OncoTree code or a list of OncoTree codes.")
 
     requested: list[str] = []
     for item in items:
@@ -4419,16 +4757,21 @@ def _resolve_cancer_type_codes(
         if not term:
             continue
         entry = by_code.get(term.upper()) or by_name.get(term.lower())
-        if entry is None:
+        if entry is not None:
+            matched_entries = [entry]
+        elif term.upper() in by_legacy:
+            matched_entries = by_legacy[term.upper()]
+        else:
             suggestions = _oncotree_suggestions(term, entries)
             hint = f" Did you mean: {suggestions}?" if suggestions else ""
             raise ValueError(
                 f"Unknown OncoTree code '{term}'. Resolve the cancer type with "
                 f"search_oncotree(...) first and pass its code.{hint}"
             )
-        code = entry["code"].upper()
-        if code not in requested:
-            requested.append(code)
+        for ent in matched_entries:
+            code = ent["code"].upper()
+            if code not in requested:
+                requested.append(code)
     if not requested:
         raise ValueError("cancer_type contained no OncoTree codes.")
 
@@ -4454,6 +4797,18 @@ def _resolve_cancer_type_codes(
                         f"{MAX_CROSS_STUDY_CODES} OncoTree subtypes; pass a more specific "
                         "code or include_subtypes=False."
                     )
+    # Include revoked/precursor aliases of matched codes so legacy cBioPortal
+    # studies (e.g. gbm_tcga_pan_can_atlas_2018 using GBM) are not silently dropped.
+    aliases: list[str] = []
+    for code in expanded:
+        ent = by_code.get(code)
+        if not ent:
+            continue
+        for old in (ent.get("revocations") or []) + (ent.get("precursors") or []):
+            old_up = str(old).upper()
+            if old_up and old_up not in expanded and old_up not in aliases:
+                aliases.append(old_up)
+    expanded.extend(aliases)
     names = [by_code[c]["name"] for c in expanded if c in by_code and by_code[c].get("name")]
     return requested, expanded, names
 
@@ -4464,30 +4819,46 @@ def _fetch_cross_study_studies(study_ids: list[str], preference: str | None) -> 
     if study_ids:
         clauses.append(f"cancer_study_identifier IN ({_sql_string_list(study_ids)})")
     if preference:
+        safe_pref = _escape_sql_string(preference)
         clauses.append(
             "cancer_study_identifier IN (SELECT cancer_study_identifier "
-            f"FROM cancer_study_query_preferences WHERE preference_name = '{preference}')"
+            f"FROM cancer_study_query_preferences WHERE preference_name = '{safe_pref}')"
         )
-    return _query(f"""
+    return _query(
+        f"""
         SELECT cancer_study_identifier, name, type_of_cancer_id
         FROM cancer_study
         WHERE {" OR ".join(clauses)}
         ORDER BY cancer_study_identifier
-    """)
+    """
+    )
 
 
 def _fetch_cross_study_attributes(study_ids: list[str]) -> dict[str, dict]:
     """Per study: does it carry ONCOTREE_CODE / CANCER_TYPE_DETAILED, and how mixed is it."""
-    rows = _query(f"""
+    rows = _query(
+        f"""
         SELECT cancer_study_identifier,
-               uniqExactIf(sample_unique_id, attribute_name = 'ONCOTREE_CODE') AS n_oncotree,
-               uniqExactIf(sample_unique_id, attribute_name = 'CANCER_TYPE_DETAILED') AS n_detailed,
-               uniqExactIf(attribute_value, attribute_name = 'CANCER_TYPE') AS n_cancer_types
+               uniqExactIf(
+                   sample_unique_id,
+                   attribute_name = 'ONCOTREE_CODE'
+                   AND sample_unique_id != '' AND attribute_value != ''
+               ) AS n_oncotree,
+               uniqExactIf(
+                   sample_unique_id,
+                   attribute_name = 'CANCER_TYPE_DETAILED'
+                   AND sample_unique_id != '' AND attribute_value != ''
+               ) AS n_detailed,
+               uniqExactIf(
+                   attribute_value,
+                   attribute_name = 'CANCER_TYPE' AND attribute_value != ''
+               ) AS n_cancer_types
         FROM clinical_data_derived
         WHERE cancer_study_identifier IN ({_sql_string_list(study_ids)})
             AND attribute_name IN ('ONCOTREE_CODE', 'CANCER_TYPE_DETAILED', 'CANCER_TYPE')
         GROUP BY cancer_study_identifier
-    """)
+    """
+    )
     out: dict[str, dict] = {}
     for row in rows:
         sid = row.get("cancer_study_identifier")
@@ -4558,37 +4929,39 @@ def _cross_study_cohort_sql(
         by_key.setdefault(key, []).append(sid)
     branches: list[str] = []
     if by_key.get(COHORT_KEY_ONCOTREE):
-        branches.append(f"""SELECT cancer_study_identifier, sample_unique_id, patient_unique_id
+        branches.append(
+            f"""SELECT cancer_study_identifier, sample_unique_id, patient_unique_id
             FROM clinical_data_derived
             WHERE cancer_study_identifier IN ({_sql_string_list(by_key[COHORT_KEY_ONCOTREE])})
                 AND attribute_name = 'ONCOTREE_CODE'
-                AND upper(attribute_value) IN ({_sql_string_list(codes)})""")
+                AND upper(attribute_value) IN ({_sql_string_list(codes)})"""
+        )
     if by_key.get(COHORT_KEY_DETAILED):
         upper_names = [n.upper() for n in names]
-        branches.append(f"""SELECT cancer_study_identifier, sample_unique_id, patient_unique_id
+        branches.append(
+            f"""SELECT cancer_study_identifier, sample_unique_id, patient_unique_id
             FROM clinical_data_derived
             WHERE cancer_study_identifier IN ({_sql_string_list(by_key[COHORT_KEY_DETAILED])})
                 AND attribute_name = 'CANCER_TYPE_DETAILED'
-                AND upper(attribute_value) IN ({_sql_string_list(upper_names)})""")
+                AND upper(attribute_value) IN ({_sql_string_list(upper_names)})"""
+        )
     whole = by_key.get(COHORT_KEY_STUDY_TYPE, []) + by_key.get(COHORT_KEY_ALL_SAMPLES, [])
     if whole:
-        branches.append(f"""SELECT cancer_study_identifier, sample_unique_id, patient_unique_id
+        branches.append(
+            f"""SELECT cancer_study_identifier, sample_unique_id, patient_unique_id
             FROM sample_derived
-            WHERE cancer_study_identifier IN ({_sql_string_list(whole)})""")
+            WHERE cancer_study_identifier IN ({_sql_string_list(whole)})"""
+        )
     body = "\n            UNION ALL\n            ".join(branches)
     if cohort_pred is not None:
         attribute, values = cohort_pred
+        pred_scope = StudyScope(study_ids=tuple(assignments))
+        members_sql = _clinical_samples_sql(pred_scope, attribute, values)
         body = f"""SELECT cancer_study_identifier, sample_unique_id, patient_unique_id
             FROM (
             {body}
             )
-            WHERE sample_unique_id IN (
-                SELECT sample_unique_id
-                FROM clinical_data_derived
-                WHERE cancer_study_identifier IN ({_sql_string_list(assignments)})
-                    AND attribute_name = '{attribute}'
-                    AND upper(attribute_value) IN ({_cohort_value_sql(values)})
-            )"""
+            WHERE sample_unique_id IN ({members_sql})"""
     return body
 
 
@@ -4635,7 +5008,9 @@ def _fetch_cross_study_counts(
     a plain COUNT(DISTINCT CASE ...) counts the empty string as one extra value.
     """
     ids = _sql_string_list(study_ids)
-    rows = _query(f"""
+    alt_cond = "p.sample_unique_id != '' AND a.sample_unique_id != ''"
+    rows = _query(
+        f"""
         WITH cohort AS (
             {cohort_sql}
         ),
@@ -4653,16 +5028,17 @@ def _fetch_cross_study_counts(
         SELECT c.cancer_study_identifier AS study,
                uniqExact(c.sample_unique_id) AS cohort_samples,
                uniqExactIf(c.sample_unique_id, p.sample_unique_id != '') AS profiled_samples,
-               uniqExactIf(c.sample_unique_id, p.sample_unique_id != '' AND a.sample_unique_id != '') AS altered_samples,
+               uniqExactIf(c.sample_unique_id, {alt_cond}) AS altered_samples,
                uniqExact(c.patient_unique_id) AS cohort_patients,
                uniqExactIf(c.patient_unique_id, p.sample_unique_id != '') AS profiled_patients,
-               uniqExactIf(c.patient_unique_id, p.sample_unique_id != '' AND a.sample_unique_id != '') AS altered_patients
+               uniqExactIf(c.patient_unique_id, {alt_cond}) AS altered_patients
         FROM cohort c
         LEFT JOIN profiled p USING (sample_unique_id)
         LEFT JOIN altered a USING (sample_unique_id)
         GROUP BY study
         ORDER BY study
-    """)  # noqa: E501
+    """
+    )
     keys = (
         "cohort_samples",
         "profiled_samples",
@@ -4688,7 +5064,8 @@ def _fetch_cross_study_overlap(study_ids: list[str], cohort_sql: str) -> list[di
     studies) with the number of ids they share. Heuristic: generic ids can
     collide between unrelated studies, re-identified samples escape it.
     """
-    rows = _query(f"""
+    rows = _query(
+        f"""
         WITH cohort AS (
             {cohort_sql}
         ),
@@ -4712,18 +5089,21 @@ def _fetch_cross_study_overlap(study_ids: list[str], cohort_sql: str) -> list[di
         )
         GROUP BY grain, studies
         ORDER BY grain, shared_ids DESC
-    """)
+    """
+    )
     return rows
 
 
 def _fetch_cross_study_panels(study_ids: list[str], profiling_type: str) -> dict[str, list[str]]:
-    rows = _query(f"""
+    rows = _query(
+        f"""
         SELECT cancer_study_identifier, arraySort(groupUniqArray(gene_panel_id)) AS panels
         FROM sample_to_gene_panel_derived
         WHERE cancer_study_identifier IN ({_sql_string_list(study_ids)})
             AND alteration_type = '{profiling_type}'
         GROUP BY cancer_study_identifier
-    """)
+    """
+    )
     out: dict[str, list[str]] = {}
     for row in rows:
         sid = row.get("cancer_study_identifier")
@@ -4738,7 +5118,8 @@ def _fetch_cross_study_panels(study_ids: list[str], profiling_type: str) -> dict
 def _fetch_cross_study_sample_types(
     study_ids: list[str], cohort_sql: str
 ) -> dict[str, dict[str, int]]:
-    rows = _query(f"""
+    rows = _query(
+        f"""
         WITH cohort AS (
             {cohort_sql}
         )
@@ -4750,7 +5131,8 @@ def _fetch_cross_study_sample_types(
             AND cd.sample_unique_id IN (SELECT sample_unique_id FROM cohort)
         GROUP BY cd.cancer_study_identifier, sample_type
         ORDER BY cd.cancer_study_identifier, n DESC
-    """)
+    """
+    )
     out: dict[str, dict[str, int]] = {}
     for row in rows:
         sid = row.get("cancer_study_identifier")
@@ -4784,14 +5166,15 @@ def _overlap_pairs(rows: list[dict], present: list[str]) -> list[dict]:
     ]
 
 
-def _cross_study_design_summary(rows: list[dict], limit: int = 6) -> str:
+def _cross_study_design_summary(rows: list[dict], grain: str = "samples", limit: int = 6) -> str:
     """One line naming how the pooled studies differ: panels and sample-type mix.
 
-    Ordered by profiled size (the rows already are), capped so the warning stays
-    readable when fifteen studies are pooled.
+    Sorted by profiled size descending, capped so the warning stays readable
+    when fifteen studies are pooled.
     """
+    ordered = sorted(rows, key=lambda r: -r.get(grain, {}).get("profiled", 0))
     designs = []
-    for r in rows[:limit]:
+    for r in ordered[:limit]:
         bits = []
         if r.get("panels"):
             bits.append("/".join(r["panels"][:4]) + ("…" if len(r["panels"]) > 4 else ""))
@@ -4799,8 +5182,8 @@ def _cross_study_design_summary(rows: list[dict], limit: int = 6) -> str:
             top = sorted(r["sample_types"].items(), key=lambda kv: -kv[1])[:2]
             bits.append(", ".join(f"{k} {v}" for k, v in top))
         designs.append(f"{r['study_id']} ({'; '.join(bits) or 'design unknown'})")
-    if len(rows) > limit:
-        designs.append(f"and {len(rows) - limit} more")
+    if len(ordered) > limit:
+        designs.append(f"and {len(ordered) - limit} more")
     return "; ".join(designs)
 
 
@@ -4861,7 +5244,26 @@ def _build_cross_study_payload(
             f"Preference '{preference}' resolved to no studies in this deployment. See "
             "SELECT DISTINCT preference_name FROM cancer_study_query_preferences."
         )
+    if preference and len(studies_meta) == len(study_ids):
+        safe_pref = _escape_sql_string(preference)
+        prefs = _query(
+            f"""
+            SELECT preference_name, count() AS n
+            FROM cancer_study_query_preferences
+            WHERE preference_name = '{safe_pref}'
+            GROUP BY preference_name
+        """
+        )
+        if not prefs:
+            return _error(
+                f"Unknown preference '{preference}'. See "
+                "SELECT DISTINCT preference_name FROM cancer_study_query_preferences."
+            )
     all_ids = list(study_ids) + sorted(sid for sid in studies_meta if sid not in study_ids)
+    if len(all_ids) > MAX_SCOPE_STUDIES:
+        return _error(
+            f"The requested scope has {len(all_ids)} studies; the limit is {MAX_SCOPE_STUDIES}."
+        )
 
     # 2. How each study can be filtered to the cancer type.
     attrs = _fetch_cross_study_attributes(all_ids)
@@ -4883,7 +5285,10 @@ def _build_cross_study_payload(
         else:
             reason = "no samples matched"
             if codes:
-                reason += f" {assignments[sid]} in {codes}"
+                code_summary = (
+                    str(codes) if len(codes) <= 10 else f"{codes[:5]} (+{len(codes) - 5} more)"
+                )
+                reason += f" {assignments[sid]} in {code_summary}"
             if cohort_pred is not None:
                 reason += f" with cohort filter {cohort_pred[0]} in {cohort_pred[1]}"
             without_cohort.append({"study_id": sid, "reason": reason})
@@ -4945,25 +5350,37 @@ def _build_cross_study_payload(
         rows.append(row)
         by_id[sid] = row
 
-    # Overlap guard: of two studies that share ids, keep the larger profiled
-    # cohort in the pooling and exclude the smaller. The remaining included set
-    # is pairwise disjoint; per-study rows are never touched.
+    # Overlap guard: greedily accept eligible studies in descending profiled size
+    # (breaking ties by input order), skipping any study that shares IDs with an
+    # already-accepted study. Unlike pair-first deletion, this never drops a
+    # study C because of an intermediate study B that was itself dropped for A.
     pairs = _overlap_pairs(overlap_rows, present)
-    excluded_for_overlap: list[str] = []
+    pair_lookup: dict[tuple[str, str], dict] = {}
     for pair in pairs:
         a, b = pair["studies"]
-        if by_id[a]["status"] != "included" or by_id[b]["status"] != "included":
+        pair_lookup[(a, b)] = pair
+        pair_lookup[(b, a)] = pair
+    eligible_ordered = sorted(
+        (sid for sid in present if by_id[sid]["status"] == "included"),
+        key=lambda s: (-by_id[s][grain]["profiled"], present.index(s)),
+    )
+    accepted: list[str] = []
+    excluded_for_overlap: list[str] = []
+    for sid in eligible_ordered:
+        blocker = next((keep for keep in accepted if (keep, sid) in pair_lookup), None)
+        if blocker is None:
+            accepted.append(sid)
             continue
-        drop = min((a, b), key=lambda s: (by_id[s][grain]["profiled"], -present.index(s)))
-        keep = b if drop == a else a
-        by_id[drop]["status"] = "overlap"
-        by_id[drop]["overlaps_with"] = keep
-        excluded_for_overlap.append(drop)
+        pair = pair_lookup[(blocker, sid)]
+        by_id[sid]["status"] = "overlap"
+        by_id[sid]["overlaps_with"] = blocker
+        excluded_for_overlap.append(sid)
         shared = pair["shared_patients"] or pair["shared_samples"]
         which = "patients" if pair["shared_patients"] else "samples"
+        a, b = pair["studies"]
         warnings.append(
-            f"{a} and {b} share {shared} {which} (same institutional ids): {drop} was "
-            f"excluded from pooling, {keep} kept (larger profiled cohort). Per-study rows "
+            f"{a} and {b} share {shared} {which} (same institutional ids): {sid} was "
+            f"excluded from pooling, {blocker} kept (larger profiled cohort). Per-study rows "
             "are unaffected."
         )
 
@@ -5010,7 +5427,7 @@ def _build_cross_study_payload(
             warnings.append(
                 f"High between-study heterogeneity (I² = {heterogeneity_block['i2_pct']}%, "
                 f"p = {heterogeneity_block['p_value']}). The studies differ in design: "
-                + _cross_study_design_summary(included)
+                + _cross_study_design_summary(included, grain=grain)
                 + ". Report the per-study rates as the headline; the pooled value is a "
                 "summary of these studies, not a population estimate."
             )
@@ -5048,10 +5465,17 @@ def _build_cross_study_payload(
             f"profiled {grain}): {', '.join(below)}."
         )
     if codes:
+        if codes != requested_codes:
+            exp_text = (
+                f" expanded to {codes}"
+                if len(codes) <= 10
+                else f" expanded to {len(codes)} codes ({codes[:5]}…)"
+            )
+        else:
+            exp_text = ""
         notes.append(
-            f"Cancer type: OncoTree {requested_codes}"
-            + (f" expanded to {codes}" if codes != requested_codes else "")
-            + " matched per sample on ONCOTREE_CODE (fallbacks per row in cohort_key)."
+            f"Cancer type: OncoTree {requested_codes}{exp_text}"
+            " matched per sample on ONCOTREE_CODE (fallbacks per row in cohort_key)."
         )
     if profiling_type != "MUTATION_EXTENDED":
         notes.append(
@@ -5064,6 +5488,7 @@ def _build_cross_study_payload(
         "gene": gene,
         "alteration": alteration,
         "unit": unit,
+        "pool": bool(pool),
         "min_profiled": min_profiled,
         "preference": preference,
         "cancer_type": (
@@ -5104,6 +5529,15 @@ def main():
     """Main entry point for the server."""
     logging.basicConfig(level=logging.INFO)
     logger.info("🚀 Starting cBioPortal MCP Server with FastMCP...")
+
+    dd_api_key = os.getenv("DD_API_KEY")
+    if dd_api_key:
+        LLMObs.enable(
+            ml_app=os.getenv("DD_LLMOBS_ML_APP", "cbioportal-mcp"),
+            api_key=dd_api_key,
+            site=os.getenv("DD_SITE", "datadoghq.com"),
+            agentless_enabled=True,
+        )
 
     # Get config
     config = get_mcp_config()
@@ -5168,7 +5602,8 @@ def main():
 GUIDES: list[tuple[str, str]] = [
     (
         "cbioportal://mutation-frequency-guide",
-        "Comprehensive guide for calculating gene mutation frequencies with gene-specific profiling denominators",
+        "Comprehensive guide for calculating gene mutation frequencies with "
+        "gene-specific profiling denominators",
     ),
     (
         "cbioportal://clinical-data-guide",
@@ -5184,27 +5619,34 @@ GUIDES: list[tuple[str, str]] = [
     ),
     (
         "cbioportal://treatment-guide",
-        "Guide for querying treatment/clinical event data including drug agents, timelines, and linking to genomic data",
+        "Guide for querying treatment/clinical event data including drug agents, "
+        "timelines, and linking to genomic data",
     ),
     (
         "cbioportal://faq-guide",
-        "General cBioPortal FAQ: history, how to cite, data types, reference genome, abbreviations, GISTIC thresholds, API access",
+        "General cBioPortal FAQ: history, how to cite, data types, reference genome, "
+        "abbreviations, GISTIC thresholds, API access",
     ),
     (
         "cbioportal://statistical-tests-guide",
-        "Statistical test selection guide — decision matrix for choosing Fisher's exact, Wilcoxon, chi-squared, t-test, ANOVA, etc. based on data type and group count",
+        "Statistical test selection guide — decision matrix for choosing Fisher's exact, "
+        "Wilcoxon, chi-squared, t-test, ANOVA, etc. based on data type and group count",
     ),
     (
         "cbioportal://gene-expression-guide",
-        "Gene expression / copy-number / methylation analysis. Covers genetic_alteration_derived, profile_type discovery, and the gene_pair_coexpression view for Spearman correlation between two genes",
+        "Gene expression / copy-number / methylation analysis. Covers "
+        "genetic_alteration_derived, profile_type discovery, and the "
+        "gene_pair_coexpression view for Spearman correlation between two genes",
     ),
     (
         "cbioportal://external-resources-guide",
-        "Guide for finding external linked resources such as imaging, pathology, Minerva, HTAN, or other resource_* table links before declaring data unavailable",
+        "Guide for finding external linked resources such as imaging, pathology, "
+        "Minerva, HTAN, or other resource_* table links before declaring data unavailable",
     ),
     (
         "cbioportal://gene-resolution-guide",
-        "Guide for resolving ambiguous gene symbols, aliases, gene families, and shorthand such as CD3 before querying expression or alteration data",
+        "Guide for resolving ambiguous gene symbols, aliases, gene families, and "
+        "shorthand such as CD3 before querying expression or alteration data",
     ),
     (
         "cbioportal://oql-guide",
@@ -5214,7 +5656,8 @@ GUIDES: list[tuple[str, str]] = [
     ),
     (
         "cbioportal://study-resolution-guide",
-        "Guide for resolving requested studies, avoiding silent substitute cohorts, and redirecting to known external cBioPortal instances when data is not in this deployment",
+        "Guide for resolving requested studies, avoiding silent substitute cohorts, and "
+        "redirecting to known external cBioPortal instances when data is not in this deployment",
     ),
 ]
 
@@ -5248,27 +5691,27 @@ _register_guide_resources()
     Execute a ClickHouse SQL SELECT query.
 
     For complex analysis patterns, consult these query guides:
-    - cbioportal://mutation-frequency-guide - Gene mutation frequency calculations with proper denominators
+    - cbioportal://mutation-frequency-guide - Mutation frequencies with proper denominators
     - cbioportal://clinical-data-guide - Patient vs sample-level clinical data queries
     - cbioportal://sample-filtering-guide - Study and sample type filtering strategies
     - cbioportal://external-resources-guide - External linked resources such as imaging viewers
     - cbioportal://gene-resolution-guide - Ambiguous gene symbols and aliases
-    - cbioportal://study-resolution-guide - Missing studies, external portals, and substitute cohorts
+    - cbioportal://study-resolution-guide - Missing studies, external portals, substitute cohorts
     - cbioportal://common-pitfalls - Common query mistakes and how to avoid them
 
     Returns:
         - On success: an object with a single field "rows" containing an array of result rows.
-        - On failure: an object with a single field "error_message" containing a string describing the error.
+        - On failure: an object with a single field "error_message" describing the error.
 """
 )
 def clickhouse_run_select_query(query: str) -> dict[str, list[dict] | str]:
     try:
         result = run_select_query(query)
-        logger.debug(f"clickhouse_run_select_query returns {result}")
+        logger.debug("clickhouse_run_select_query returned %d rows", len(result))
         return {"rows": result}
     except Exception as e:
         error_message = str(e)
-        logger.error(f"clickhouse_run_select_query: {error_message}")
+        logger.error("clickhouse_run_select_query: %s", error_message)
         return {"error_message": error_message}
 
 
@@ -5277,13 +5720,13 @@ def clickhouse_run_select_query(query: str) -> dict[str, list[dict] | str]:
     Retrieve a list of all tables in the current database.
 
     Returns:
-        - On success: an object with a single field "tables" containing an array of objects with the following fields:
+        - On success: an object with a single field "tables" containing objects with:
             - name: Table name.
-        - On failure: an object with a single field "error_message" containing a string describing the error.
+        - On failure: an object with a single field "error_message" describing the error.
 """
 )
 def clickhouse_list_tables() -> dict[str, list[dict] | str]:
-    logger.info(f"clickhouse_list_tables: called")
+    logger.info("clickhouse_list_tables: called")
 
     try:
         from mcp_clickhouse.mcp_server import execute_query
@@ -5291,11 +5734,11 @@ def clickhouse_list_tables() -> dict[str, list[dict] | str]:
         raw = execute_query("SHOW TABLES")
         rows = raw.get("rows", [])
         result = [{"name": row[0]} for row in rows if row]
-        logger.debug(f"clickhouse_list_tables result: {result}")
+        logger.debug("clickhouse_list_tables returned %d tables", len(result))
         return {"tables": result}
     except Exception as e:
         error_message = str(e)
-        logger.error(f"clickhouse_list_tables: {error_message}")
+        logger.error("clickhouse_list_tables: %s", error_message)
         return {"error_message": error_message}
 
 
@@ -5304,15 +5747,15 @@ def clickhouse_list_tables() -> dict[str, list[dict] | str]:
     Retrieve a list of all columns for the table in the current database.
 
     Returns:
-        - On success: an object with a single field "columns" containing an array of objects with the following fields:
+        - On success: an object with a single field "columns" containing objects with:
             - name: Column name.
             - type: ClickHouse data type of the column.
             - comment: Column description, if available.
-        - On failure: an object with a single field "error_message" containing a string describing the error.
+        - On failure: an object with a single field "error_message" describing the error.
 """
 )
 def clickhouse_list_table_columns(table: str) -> dict[str, list[dict] | str]:
-    logger.info(f"clickhouse_list_table_columns: called")
+    logger.info("clickhouse_list_table_columns: called for %s", table)
 
     try:
         table = _validate_table_name(table)
@@ -5335,11 +5778,11 @@ def clickhouse_list_table_columns(table: str) -> dict[str, list[dict] | str]:
             if len(row) > comment_idx and row[comment_idx]:
                 entry["comment"] = row[comment_idx]
             result.append(entry)
-        logger.debug(f"clickhouse_list_table_columns result: {result}")
+        logger.debug("clickhouse_list_table_columns returned %d columns", len(result))
         return {"columns": result}
     except Exception as e:
         error_message = str(e)
-        logger.error(f"clickhouse_list_table_columns: {error_message}")
+        logger.error("clickhouse_list_table_columns: %s", error_message)
         return {"error_message": error_message}
 
 
@@ -5365,14 +5808,21 @@ def run_select_query(query: str) -> list[dict]:
 
 
 def zip_select_query_result(ch_query_result) -> list[dict]:
-    """
-    Join columns and corresponding row values into dictionaries skipping dictionary entries if value is emtpy or None
-    """
+    """Join columns and row values into dicts, skipping empty-string or None entries."""
+    if not isinstance(ch_query_result, dict) or ch_query_result.get("status") == "error":
+        message = (
+            ch_query_result.get("message", "ClickHouse query failed")
+            if isinstance(ch_query_result, dict)
+            else str(ch_query_result)
+        )
+        raise RuntimeError(message)
+    if "columns" not in ch_query_result or "rows" not in ch_query_result:
+        raise RuntimeError(f"Unexpected ClickHouse query result shape: {list(ch_query_result)}")
     columns = ch_query_result["columns"]
     rows = ch_query_result["rows"]
     result = []
     for row in rows:
-        result.append({k: v for k, v in zip(columns, row) if v not in ("", None)})
+        result.append({k: v for k, v in zip(columns, row, strict=False) if v not in ("", None)})
     return result
 
 
@@ -5405,7 +5855,9 @@ def list_guides() -> list[dict]:
         + [
             {
                 "uri": "cbioportal://study-guide/{study_id}",
-                "description": "Dynamic study-specific guide - use get_study_guide(study_id) tool to generate",
+                "description": (
+                    "Dynamic study-specific guide - use get_study_guide(study_id) to generate"
+                ),
             },
         ]
     )
@@ -5420,13 +5872,18 @@ def read_guide(uri: str) -> str:
     Args:
         uri: The guide URI (e.g., "cbioportal://mutation-frequency-guide")
     """
+    if isinstance(uri, str) and uri.startswith("cbioportal://general-guide/"):
+        return get_general_guide(uri.removeprefix("cbioportal://general-guide/"))
+    if isinstance(uri, str) and uri.startswith("cbioportal://study-guide/"):
+        return get_study_guide(uri.removeprefix("cbioportal://study-guide/"))
     valid_uris = [u for u, _ in GUIDES]
     if uri not in valid_uris:
         available_list = "\n".join(f"  - {u}" for u in valid_uris)
         return (
             f"Resource not found: {uri}.\n"
             f"Available resources:\n{available_list}\n\n"
-            "Use list_guides() for descriptions, or get_study_guide(study_id) for study-specific guides."
+            "Use list_guides() for descriptions, get_general_guide(name) for deployment guides, "
+            "or get_study_guide(study_id) for study-specific guides."
         )
 
     return _load_resource(_guide_filename(uri))
@@ -5447,7 +5904,7 @@ def get_general_guide(name: str) -> str:
     Args:
         name: The guide name without the .md extension (e.g. "cdsi-info").
     """
-    if not name or "/" in name or "\\" in name or name.startswith("."):
+    if not isinstance(name, str) or not VALID_GENERAL_GUIDE_PATTERN.match(name):
         return f"Error: invalid guide name '{name}'"
     content = _load_general_guide(name)
     if content is None:
@@ -5469,7 +5926,8 @@ def get_study_guide(study_id: str) -> str:
     Pre-generated guides may include curated notes and tips specific to each study.
 
     Args:
-        study_id: The cancer study identifier (e.g., "msk_chord_2024", "brca_tcga_pan_can_atlas_2018")
+        study_id: The cancer study identifier (e.g., "msk_chord_2024",
+            "brca_tcga_pan_can_atlas_2018").
 
     Returns:
         A markdown-formatted guide specific to the requested study
@@ -5492,7 +5950,8 @@ def get_study_guide(study_id: str) -> str:
         guide_sections = []
 
         # 1. Basic study info
-        study_info = run_select_query(f"""
+        study_info = run_select_query(
+            f"""
             SELECT
                 cancer_study_identifier,
                 name,
@@ -5500,36 +5959,49 @@ def get_study_guide(study_id: str) -> str:
                 type_of_cancer_id
             FROM cancer_study
             WHERE cancer_study_identifier = '{study_id}'
-        """)
+        """
+        )
 
         if not study_info:
-            return f"Study '{study_id}' not found. Use clickhouse_list_tables or query cancer_study table to find valid study identifiers."
+            return (
+                f"Study '{study_id}' not found. "
+                "Use list_studies(search=...) to find valid study identifiers."
+            )
 
         info = study_info[0]
-        guide_sections.append(f"""# Study Guide: {info.get("name", study_id)}
+        guide_sections.append(
+            f"""# Study Guide: {info.get("name", study_id)}
 
 **Study ID:** `{study_id}`
 **Cancer Type:** {info.get("type_of_cancer_id", "N/A")}
 **Description:** {info.get("description", "N/A")}
-""")
+"""
+        )
 
-        # 2. Patient and sample counts
-        counts = run_select_query(f"""
+        # 2. Patient and sample counts (from sample_derived to avoid empty-string phantom counts)
+        counts = run_select_query(
+            f"""
             SELECT
-                COUNT(DISTINCT patient_unique_id) as patient_count,
-                COUNT(DISTINCT sample_unique_id) as sample_count
-            FROM clinical_data_derived
+                uniqExact(patient_unique_id) AS patient_count,
+                uniqExact(sample_unique_id) AS sample_count
+            FROM sample_derived
             WHERE cancer_study_identifier = '{study_id}'
-        """)
+        """
+        )
         if counts:
             c = counts[0]
-            guide_sections.append(f"""## Cohort Statistics
-- **Patients:** {c.get("patient_count", "N/A"):,}
-- **Samples:** {c.get("sample_count", "N/A"):,}
-""")
+            pat_n = _as_int(c.get("patient_count"))
+            smp_n = _as_int(c.get("sample_count"))
+            guide_sections.append(
+                f"""## Cohort Statistics
+- **Patients:** {pat_n:,}
+- **Samples:** {smp_n:,}
+"""
+            )
 
         # 3. Available data types
-        profiles = run_select_query(f"""
+        profiles = run_select_query(
+            f"""
             SELECT DISTINCT
                 gp.genetic_alteration_type,
                 gp.datatype,
@@ -5537,7 +6009,8 @@ def get_study_guide(study_id: str) -> str:
             FROM genetic_profile gp
             JOIN cancer_study cs ON gp.cancer_study_id = cs.cancer_study_id
             WHERE cs.cancer_study_identifier = '{study_id}'
-        """)
+        """
+        )
         if profiles:
             guide_sections.append("## Available Data Types\n")
             for p in profiles:
@@ -5547,119 +6020,119 @@ def get_study_guide(study_id: str) -> str:
             guide_sections.append("")
 
         # 4. Gene panels used
-        panels = run_select_query(f"""
-            SELECT DISTINCT gene_panel_id, COUNT(DISTINCT sample_unique_id) as sample_count
+        panels = run_select_query(
+            f"""
+            SELECT alteration_type, gene_panel_id, uniqExact(sample_unique_id) AS sample_count
             FROM sample_to_gene_panel_derived
             WHERE cancer_study_identifier = '{study_id}'
-            GROUP BY gene_panel_id
+            GROUP BY alteration_type, gene_panel_id
             ORDER BY sample_count DESC
             LIMIT 10
-        """)
+        """
+        )
         if panels:
             guide_sections.append("## Gene Panels\n")
             for p in panels:
                 panel_id = p.get("gene_panel_id", "Unknown")
-                count = p.get("sample_count", 0)
+                alt_type = p.get("alteration_type", "")
+                count = _as_int(p.get("sample_count"))
+                suffix = f" [{alt_type}]" if alt_type else ""
                 if panel_id == "WES":
                     guide_sections.append(
-                        f"- **{panel_id}** (Whole Exome): {count:,} samples — all genes profiled"
+                        f"- **{panel_id}**{suffix} (Whole Exome): "
+                        f"{count:,} samples — all genes profiled"
                     )
                 else:
-                    guide_sections.append(f"- **{panel_id}**: {count:,} samples")
+                    guide_sections.append(f"- **{panel_id}**{suffix}: {count:,} samples")
             guide_sections.append("")
 
-        # 5. Clinical attributes available
-        attrs = run_select_query(f"""
-            SELECT DISTINCT attribute_name, COUNT(DISTINCT sample_unique_id) as coverage
+        # 5. Clinical attributes available (respect patient vs sample grain)
+        attrs = run_select_query(
+            f"""
+            SELECT attribute_name,
+                   any(type) AS grain,
+                   if(any(type) = 'patient',
+                      uniqExact(patient_unique_id),
+                      uniqExactIf(sample_unique_id, sample_unique_id != '')) AS coverage
             FROM clinical_data_derived
             WHERE cancer_study_identifier = '{study_id}'
+                AND attribute_value != ''
             GROUP BY attribute_name
             ORDER BY coverage DESC
             LIMIT 20
-        """)
+        """
+        )
         if attrs:
             guide_sections.append("## Available Clinical Attributes\n")
-            guide_sections.append("| Attribute | Samples with Data |")
-            guide_sections.append("|-----------|------------------|")
+            guide_sections.append("| Attribute | Grain | Entities with Data |")
+            guide_sections.append("|-----------|-------|--------------------|")
             for a in attrs:
+                cov = _as_int(a.get("coverage"))
                 guide_sections.append(
-                    f"| {a.get('attribute_name', 'Unknown')} | {a.get('coverage', 0):,} |"
+                    f"| {a.get('attribute_name', 'Unknown')} "
+                    f"| {a.get('grain', 'sample')} | {cov:,} |"
                 )
             guide_sections.append("")
 
-        # 6. Top mutated genes (if mutation data exists)
-        top_genes = run_select_query(f"""
-            SELECT
-                hugo_gene_symbol,
-                COUNT(DISTINCT sample_unique_id) as altered_samples
-            FROM genomic_event_derived
-            WHERE cancer_study_identifier = '{study_id}'
-                AND variant_type = 'mutation'
-                AND mutation_status != 'UNCALLED'
-            GROUP BY hugo_gene_symbol
-            ORDER BY altered_samples DESC
-            LIMIT 10
-        """)
-        if top_genes:
-            guide_sections.append("## Top Mutated Genes\n")
-            guide_sections.append("| Gene | Altered Samples |")
-            guide_sections.append("|------|----------------|")
-            for g in top_genes:
-                guide_sections.append(
-                    f"| {g.get('hugo_gene_symbol', 'Unknown')} | {g.get('altered_samples', 0):,} |"
-                )
-            guide_sections.append("")
-
-        # 7. Sample type distribution
-        sample_types = run_select_query(f"""
-            SELECT attribute_value as sample_type, COUNT(DISTINCT sample_unique_id) as count
+        # 6. Sample type distribution
+        sample_types = run_select_query(
+            f"""
+            SELECT attribute_value AS sample_type,
+                   uniqExactIf(sample_unique_id, sample_unique_id != '') AS count
             FROM clinical_data_derived
             WHERE cancer_study_identifier = '{study_id}'
                 AND attribute_name = 'SAMPLE_TYPE'
+                AND sample_unique_id != ''
+                AND attribute_value != ''
             GROUP BY attribute_value
             ORDER BY count DESC
-        """)
+        """
+        )
         if sample_types:
             guide_sections.append("## Sample Types\n")
             for st in sample_types:
-                guide_sections.append(
-                    f"- **{st.get('sample_type', 'Unknown')}**: {st.get('count', 0):,} samples"
-                )
+                cnt = _as_int(st.get("count"))
+                guide_sections.append(f"- **{st.get('sample_type', 'Unknown')}**: {cnt:,} samples")
             guide_sections.append("")
 
-        # 8. Query tips for this study
-        guide_sections.append(f"""## Query Tips for {study_id}
+        # 7. Query tips for this study
+        guide_sections.append(
+            f"""## Query Tips for {study_id}
 
 ```sql
 -- Get all samples in this study
-SELECT DISTINCT sample_unique_id, patient_unique_id
-FROM clinical_data_derived
+SELECT sample_unique_id, patient_unique_id
+FROM sample_derived
 WHERE cancer_study_identifier = '{study_id}';
 
--- Get mutations for a specific gene
+-- Get mutations for a specific gene (excluding UNCALLED and off-panel calls)
 SELECT sample_unique_id, hugo_gene_symbol, mutation_variant, mutation_type
 FROM genomic_event_derived
 WHERE cancer_study_identifier = '{study_id}'
     AND hugo_gene_symbol = 'TP53'
-    AND variant_type = 'mutation';
+    AND variant_type = 'mutation'
+    AND lower(coalesce(mutation_status, '')) != 'uncalled'
+    AND off_panel = 0;
 
--- Get clinical data for specific attributes
-SELECT sample_unique_id, attribute_name, attribute_value
+-- Get clinical data (patient-level attributes like OS_MONTHS have sample_unique_id = '')
+SELECT sample_unique_id, patient_unique_id, attribute_name, attribute_value, type
 FROM clinical_data_derived
 WHERE cancer_study_identifier = '{study_id}'
     AND attribute_name IN ('CANCER_TYPE', 'SAMPLE_TYPE', 'OS_MONTHS');
 ```
-""")
+"""
+        )
 
         return "\n".join(guide_sections)
 
     except Exception as e:
-        logger.error(f"get_study_guide error: {e}")
+        logger.error("get_study_guide error: %s", e)
         return f"Error generating study guide for '{study_id}': {str(e)}"
 
 
 # Maximum allowed limit for list queries to prevent expensive unbounded queries
 MAX_LIST_LIMIT = 100
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
 @mcp.tool()
@@ -5679,56 +6152,55 @@ def list_studies(search: str | None = None, limit: int = 20) -> list[dict]:
     """
     available_guides = set(_list_available_study_guides())
 
-    # Clamp limit to safe bounds
-    safe_limit = max(1, min(int(limit), MAX_LIST_LIMIT))
-
     try:
-        if search:
-            # Sanitize search term to prevent SQL injection
-            safe_search = _sanitize_search_term(search)
-            query = f"""
-                SELECT
-                    cs.cancer_study_identifier,
-                    cs.name,
-                    cs.description,
-                    cs.type_of_cancer_id,
-                    COUNT(DISTINCT cd.sample_unique_id) as sample_count
-                FROM cancer_study cs
-                LEFT JOIN clinical_data_derived cd ON cs.cancer_study_identifier = cd.cancer_study_identifier
-                WHERE cs.cancer_study_identifier ILIKE '%{safe_search}%'
-                    OR cs.name ILIKE '%{safe_search}%'
-                    OR cs.type_of_cancer_id ILIKE '%{safe_search}%'
-                    OR cs.description ILIKE '%{safe_search}%'
-                GROUP BY cs.cancer_study_identifier, cs.name, cs.description, cs.type_of_cancer_id
-                ORDER BY sample_count DESC
-                LIMIT {safe_limit}
-            """
+        safe_limit = max(1, min(int(limit), MAX_LIST_LIMIT))
+        cleaned_search = search.strip() if isinstance(search, str) else ""
+        if cleaned_search:
+            safe_search = _sanitize_search_term(cleaned_search)
+            where_clause = (
+                f"WHERE cs.cancer_study_identifier ILIKE '%{safe_search}%'\n"
+                f"                    OR cs.name ILIKE '%{safe_search}%'\n"
+                f"                    OR cs.type_of_cancer_id ILIKE '%{safe_search}%'\n"
+                f"                    OR cs.description ILIKE '%{safe_search}%'"
+            )
         else:
-            query = f"""
-                SELECT
-                    cs.cancer_study_identifier,
-                    cs.name,
-                    cs.description,
-                    cs.type_of_cancer_id,
-                    COUNT(DISTINCT cd.sample_unique_id) as sample_count
-                FROM cancer_study cs
-                LEFT JOIN clinical_data_derived cd ON cs.cancer_study_identifier = cd.cancer_study_identifier
-                GROUP BY cs.cancer_study_identifier, cs.name, cs.description, cs.type_of_cancer_id
-                ORDER BY sample_count DESC
-                LIMIT {safe_limit}
-            """
+            where_clause = ""
+        query = f"""
+            SELECT
+                cs.cancer_study_identifier,
+                cs.name,
+                cs.description,
+                cs.type_of_cancer_id,
+                coalesce(sc.sample_count, 0) AS sample_count
+            FROM cancer_study cs
+            LEFT JOIN (
+                SELECT cancer_study_identifier,
+                       uniqExact(sample_unique_id) AS sample_count
+                FROM sample_derived
+                GROUP BY cancer_study_identifier
+            ) sc ON cs.cancer_study_identifier = sc.cancer_study_identifier
+            {where_clause}
+            ORDER BY sample_count DESC
+            LIMIT {safe_limit}
+        """
 
         results = run_select_query(query)
 
-        # Add has_guide field
+        # Add has_guide field and keep descriptions concise for LLM context.
         for study in results:
             study_id = study.get("cancer_study_identifier", "")
             study["has_guide"] = study_id in available_guides
+            desc = study.get("description")
+            if isinstance(desc, str):
+                plain = _HTML_TAG_RE.sub("", desc).strip()
+                if len(plain) > 300:
+                    plain = plain[:297] + "..."
+                study["description"] = plain
 
         return results
 
     except Exception as e:
-        logger.error(f"list_studies error: {e}")
+        logger.error("list_studies error: %s", e)
         return [{"error": str(e)}]
 
 
@@ -5843,13 +6315,14 @@ def search_oncotree(search_term: str) -> list[dict]:
     mime_type=UI_MIME_TYPE,
     name="Kaplan-Meier Survival Widget",
     description="Self-contained HTML widget that renders a Kaplan-Meier survival curve.",
+    app=ui.resource_app_config(),
 )
 def survival_widget() -> str:
     return ui.load_widget("survival.html")
 
 
 @mcp.tool(
-    app=ui.app_config(ui.SURVIVAL_UI_URI),
+    app=ui.tool_app_config(ui.SURVIVAL_UI_URI),
     description="""
     Generate an interactive Kaplan-Meier survival curve for one cBioPortal study,
     several studies, or a named study set (e.g. the TCGA PanCancer Atlas cohort).
@@ -5989,13 +6462,14 @@ def survival_curve(
     mime_type=UI_MIME_TYPE,
     name="OncoPrint Widget",
     description="Self-contained HTML widget that renders an OncoPrint alteration matrix.",
+    app=ui.resource_app_config(),
 )
 def oncoprint_widget() -> str:
     return ui.load_widget("oncoprint.html")
 
 
 @mcp.tool(
-    app=ui.app_config(ui.ONCOPRINT_UI_URI),
+    app=ui.tool_app_config(ui.ONCOPRINT_UI_URI),
     description="""
     Generate an interactive OncoPrint (gene x sample alteration matrix) for one
     cBioPortal study, several studies, or a named study set.
@@ -6114,13 +6588,14 @@ def oncoprint(
     mime_type=UI_MIME_TYPE,
     name="Mutation Lollipop Widget",
     description="HTML widget that renders a mutation lollipop diagram for one gene.",
+    app=ui.resource_app_config(connect_domains=[ui.GENOME_NEXUS_ORIGIN]),
 )
 def lollipop_widget() -> str:
     return ui.load_widget("lollipop.html")
 
 
 @mcp.tool(
-    app=ui.app_config(ui.LOLLIPOP_UI_URI, connect_domains=[ui.GENOME_NEXUS_ORIGIN]),
+    app=ui.tool_app_config(ui.LOLLIPOP_UI_URI),
     description="""
     Generate an interactive mutation lollipop diagram for a single gene in one
     cBioPortal study, several studies, or a named study set (e.g. the TCGA
@@ -6222,13 +6697,14 @@ def mutation_diagram(
     mime_type=UI_MIME_TYPE,
     name="Alteration Co-occurrence Widget",
     description="HTML widget that renders a pairwise alteration co-occurrence heatmap.",
+    app=ui.resource_app_config(),
 )
 def cooccurrence_widget() -> str:
     return ui.load_widget("cooccurrence.html")
 
 
 @mcp.tool(
-    app=ui.app_config(ui.COOCCURRENCE_UI_URI),
+    app=ui.tool_app_config(ui.COOCCURRENCE_UI_URI),
     description="""
     Analyze pairwise alteration co-occurrence and mutual exclusivity among genes,
     or among merged gene sets such as pathways, in a cBioPortal study, several
@@ -6445,13 +6921,14 @@ def alteration_enrichment(
         "HTML widget that renders a forest plot of a gene's alteration frequency "
         "across studies with the pooled random-effects estimate."
     ),
+    app=ui.resource_app_config(),
 )
 def forest_widget() -> str:
     return ui.load_widget("forest.html")
 
 
 @mcp.tool(
-    app=ui.app_config(ui.FOREST_UI_URI),
+    app=ui.tool_app_config(ui.FOREST_UI_URI),
     description="""
     Compare a gene's alteration frequency ACROSS several cBioPortal studies
     (cross-study meta-analysis), e.g. "TP53 in lung adenocarcinoma across
@@ -6568,9 +7045,10 @@ MAX_CHART_POINTS = 500
 # (hex, rgb()/rgba(), or a basic CSS color name) because the widget assigns them
 # to SVG fill attributes; anything else is dropped so a caller-supplied string
 # cannot inject styling or markup.
-_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+_HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\Z")
 _RGB_COLOR_RE = re.compile(
-    r"^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(?:,\s*(?:0|1|0?\.\d+)\s*)?\)$"
+    r"^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}"
+    r"\s*(?:,\s*(?:0(?:\.\d+)?|1(?:\.0+)?|\.\d+)\s*)?\)\Z"
 )
 _CSS_COLOR_NAMES = frozenset(
     {
@@ -6739,6 +7217,8 @@ def _build_bar_payload(
         raise ValueError("bar_chart requires a non-empty 'categories' list.")
     if not isinstance(series, list) or not series:
         raise ValueError("bar_chart requires a non-empty 'series' list.")
+    if orientation is not None and not isinstance(orientation, str):
+        raise ValueError("bar_chart 'orientation' must be 'vertical' or 'horizontal'.")
     orientation = (orientation or "vertical").lower()
     if orientation not in ("vertical", "horizontal"):
         raise ValueError("bar_chart 'orientation' must be 'vertical' or 'horizontal'.")
@@ -6813,7 +7293,9 @@ def _build_line_payload(
 
     warnings: list = []
     series = _clamp_seq(series, MAX_CHART_SERIES, warnings, "series")
-    shared_x = x if isinstance(x, list) else None
+    if x is not None and not isinstance(x, list):
+        raise ValueError("line_chart 'x' must be a list of values when provided.")
+    shared_x = x
 
     clean_series: list = []
     all_numeric = True
@@ -6832,12 +7314,15 @@ def _build_line_payload(
         y = _clamp_seq(y, MAX_CHART_POINTS, warnings, "points")
 
         raw_x = s.get("x")
-        x_vals = raw_x if isinstance(raw_x, list) else shared_x
+        if raw_x is not None and not isinstance(raw_x, list):
+            raise ValueError(f"series '{name}': 'x' must be a list of values when provided.")
+        x_vals = raw_x if raw_x is not None else shared_x
         if isinstance(x_vals, list):
             if len(x_vals) < len(y):
                 warnings.append(f"Series '{name}': x shorter than y; remainder filled by index.")
                 x_vals = list(x_vals) + list(range(len(x_vals), len(y)))
             elif len(x_vals) > len(y):
+                warnings.append(f"Series '{name}': x truncated to {len(y)} points to match y.")
                 x_vals = x_vals[: len(y)]
             coerced_x = [_coerce_number(v) for v in x_vals]
             if all(v is not None for v in coerced_x):
@@ -6908,10 +7393,23 @@ def _build_histogram_payload(
         if lo is None or hi is None:
             raise ValueError("value_range must be two numbers.")
         vr = (lo, hi)
+    if bins is not None and (isinstance(bins, bool) or not isinstance(bins, int)):
+        raise ValueError("bins must be an integer between 1 and 100.")
     hist = dstats.histogram(clean, bins=bins, value_range=vr)
     stats = dstats.describe(clean)
+    if reference_lines is None:
+        ref_spec: list = ["mean", "median"]
+    elif isinstance(reference_lines, str):
+        ref_spec = [reference_lines]
+    elif isinstance(reference_lines, (list, tuple)):
+        ref_spec = list(reference_lines)
+    else:
+        raise ValueError("reference_lines must be a list of stat names or {label, value} objects.")
+    if len(ref_spec) > 20:
+        warnings.append(f"Showing the first 20 reference_lines of {len(ref_spec)}.")
+        ref_spec = ref_spec[:20]
     lines = []
-    for item in ["mean", "median"] if reference_lines is None else reference_lines:
+    for item in ref_spec:
         if isinstance(item, str):
             key = item.strip().lower()
             if key not in _REFERENCE_STATS:
@@ -6942,9 +7440,7 @@ def _build_histogram_payload(
             for i, c in enumerate(hist["counts"])
         ],
         "stats": {k: (round(v, 6) if isinstance(v, float) else v) for k, v in stats.items()},
-        "reference_lines": [
-            {"label": ln["label"], "value": round(ln["value"], 6)} for ln in lines
-        ],
+        "reference_lines": [{"label": ln["label"], "value": round(ln["value"], 6)} for ln in lines],
         "warnings": warnings,
     }
 
@@ -6954,6 +7450,7 @@ def _build_histogram_payload(
     mime_type=UI_MIME_TYPE,
     name="Pie Chart Widget",
     description="Self-contained HTML widget that renders a pie or donut chart.",
+    app=ui.resource_app_config(),
 )
 def pie_chart_widget() -> str:
     return ui.load_widget("charts.html")
@@ -6964,6 +7461,7 @@ def pie_chart_widget() -> str:
     mime_type=UI_MIME_TYPE,
     name="Bar Chart Widget",
     description="Self-contained HTML widget that renders a bar chart.",
+    app=ui.resource_app_config(),
 )
 def bar_chart_widget() -> str:
     return ui.load_widget("charts.html")
@@ -6974,13 +7472,14 @@ def bar_chart_widget() -> str:
     mime_type=UI_MIME_TYPE,
     name="Line Chart Widget",
     description="Self-contained HTML widget that renders a line chart.",
+    app=ui.resource_app_config(),
 )
 def line_chart_widget() -> str:
     return ui.load_widget("charts.html")
 
 
 @mcp.tool(
-    app=ui.app_config(ui.PIE_UI_URI),
+    app=ui.tool_app_config(ui.PIE_UI_URI),
     description="""
     Render a generic pie (or donut) chart from data you supply.
 
@@ -7032,7 +7531,7 @@ def pie_chart(
 
 
 @mcp.tool(
-    app=ui.app_config(ui.BAR_UI_URI),
+    app=ui.tool_app_config(ui.BAR_UI_URI),
     description="""
     Render a generic bar chart from data you supply.
 
@@ -7091,7 +7590,7 @@ def bar_chart(
 
 
 @mcp.tool(
-    app=ui.app_config(ui.LINE_UI_URI),
+    app=ui.tool_app_config(ui.LINE_UI_URI),
     description="""
     Render a generic line chart from data you supply.
 
@@ -7154,13 +7653,14 @@ def line_chart(
     mime_type=UI_MIME_TYPE,
     name="Histogram Widget",
     description="Self-contained HTML widget that renders a histogram with reference lines.",
+    app=ui.resource_app_config(),
 )
 def histogram_chart_widget() -> str:
     return ui.load_widget("charts.html")
 
 
 @mcp.tool(
-    app=ui.app_config(ui.HISTOGRAM_UI_URI),
+    app=ui.tool_app_config(ui.HISTOGRAM_UI_URI),
     description="""
     Render a histogram (distribution) of numeric values you supply, with reference
     lines such as the mean and median.
@@ -7173,7 +7673,8 @@ def histogram_chart_widget() -> str:
     distribution: a bar chart of hand-binned counts is not a histogram.
 
     Args:
-        values: The raw numbers (up to 100,000).
+        values: Numeric values to bin (keep caller-supplied lists small to avoid
+            bloating context; use data-backed tools for large database queries).
         bins: Number of equal-width bins (default: Freedman-Diaconis, 5-60).
         value_range: Optional [low, high] to bin over (values outside are counted
             in warnings, not drawn).
@@ -7212,7 +7713,7 @@ def histogram_chart(
 
 
 @mcp.tool(
-    app=ui.app_config(ui.HISTOGRAM_UI_URI),
+    app=ui.tool_app_config(ui.HISTOGRAM_UI_URI),
     description="""
     Distribution of variant allele frequency (VAF = tumor alt reads / (alt + ref))
     for a gene's mutations, as a histogram with the mean and median marked. Works on

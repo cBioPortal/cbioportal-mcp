@@ -102,9 +102,7 @@ def test_ambiguous_and_unknown_domains_list_the_choices(db, genome_nexus):
     stopwords = server.mutation_diagram(
         study_id=STUDY, gene="EGFR", domain="domain receptor cysteine"
     )
-    assert (
-        "No Pfam domain of EGFR matches 'domain receptor cysteine'" in stopwords["error"]
-    )
+    assert "No Pfam domain of EGFR matches 'domain receptor cysteine'" in stopwords["error"]
     several = server.mutation_diagram(study_id=STUDY, gene="EGFR", domain="r")
     assert "'r' matches several EGFR Pfam domains; pass one accession" in several["error"]
     none = server.mutation_diagram(study_id=STUDY, gene="EGFR", domain="SH2")
@@ -235,10 +233,12 @@ def test_enrichment_tests_every_gene_and_excludes_the_defining_one(monkeypatch):
 def test_enrichment_direction_filter(monkeypatch):
     _enrichment_db(monkeypatch)
     p = server.alteration_enrichment("TP53: MUT", study_id=STUDY, direction="B")
-    # KRAS (5 vs 5) has an odds ratio of 1 and ties are reported as B; it is kept because
-    # direction filters on the direction, not on significance.
-    assert [g["gene"] for g in p["genes"]] == ["PTEN", "KRAS"]
-    assert [g["q_value"] < 0.05 for g in p["genes"]] == [True, False]
+    # KRAS (5 vs 5) has log2 OR == 0 (enriched_in == "none"), so direction="B" returns only PTEN.
+    assert [g["gene"] for g in p["genes"]] == ["PTEN"]
+    all_dir = server.alteration_enrichment("TP53: MUT", study_id=STUDY, direction="any")
+    by_gene = {g["gene"]: g for g in all_dir["genes"]}
+    assert by_gene["KRAS"]["enriched_in"] == "none"
+    assert [g["q_value"] < 0.05 for g in p["genes"]] == [True]
     assert all(g["enriched_in"] == "B" for g in p["genes"])
     assert p["n_significant"] == 2  # still counts every tested gene
     bad = server.alteration_enrichment("TP53: MUT", study_id=STUDY, direction="up")
@@ -398,7 +398,7 @@ def test_allele_frequency_histogram_in_diploid_samples(db):
     assert "diploid (GISTIC 0)" in p["subtitle"]
     sql = next(q for q in db.executed if "tumor_alt_count" in q)
     assert "profile_type) IN (('study_x', 'gistic'))" in sql
-    assert "mutation_type IN ('Missense_Mutation')" in sql
+    assert "coalesce(mutation_type, '') IN ('Missense_Mutation')" in sql
 
 
 def test_allele_frequency_group_summaries(db):
@@ -471,3 +471,48 @@ async def test_new_tools_are_registered_and_linked():
         assert tool.meta["ui"]["resourceUri"] == ui.HISTOGRAM_UI_URI == "ui://cbioportal/histogram"
     resources = {str(r.uri): r for r in await server.mcp.list_resources()}
     assert resources[ui.HISTOGRAM_UI_URI].mime_type == "text/html;profile=mcp-app"
+
+
+def test_enrichment_named_genes_omits_burden_and_disjoint_wes_panel(monkeypatch):
+    fake = _enrichment_db(monkeypatch)
+    p = server.alteration_enrichment(
+        "TP53: MUT", study_id=STUDY, group_b="KRAS: MUT", genes=["PTEN"]
+    )
+    assert "error" not in p
+    assert "alteration_burden" not in p
+    assert "provenance" in p and p["provenance"]["queries"]
+    prof_sql = next(q for q in fake.executed if "SELECT '*' AS gene" in q)
+    assert "NOT IN (SELECT sample_unique_id FROM mutation_wes_coverage" in prof_sql
+    assert "c.hugo_gene_symbol IN ('PTEN')" in prof_sql
+    # Both group_a and group_b receive profiling guards symmetrically when both are OQL.
+    sizes_sql = fake.executed[0]
+    assert sizes_sql.count("mutation_panel_gene_coverage") >= 2
+
+
+def test_nucleotide_and_vaf_include_provenance_and_patient_cohort_filter(db):
+    _vaf_study(db)
+    s = list(db.samples.keys())
+    for sid in s[:3]:
+        db.add_patient_clinical(sid, "SEX", "Female")
+    for sid in s[3:]:
+        db.add_patient_clinical(sid, "SEX", "Male")
+    vaf = server.mutation_allele_frequency(
+        "TP53: MISSENSE", study_id=STUDY, cohort={"SEX": ["Female"]}
+    )
+    assert "error" not in vaf, vaf.get("error")
+    assert vaf["counts"]["n_mutations"] == 3
+    assert vaf["provenance"]["queries"]
+
+    nuc = server.nucleotide_variants("TP53", study_id=STUDY, cohort={"SEX": ["Female"]})
+    assert "error" not in nuc, nuc.get("error")
+    assert nuc["n_samples"] == 3
+    assert nuc["cohort"]["n_samples"] == 3
+    assert nuc["provenance"]["queries"]
+
+
+def test_read_guide_delegates_general_guide_and_zip_handles_error_dict():
+    msg = server.read_guide("cbioportal://general-guide/nonexistent_guide")
+    assert "General guide 'nonexistent_guide' not found" in msg
+    assert "invalid guide name" in server.get_general_guide("bad/name")
+    with pytest.raises(RuntimeError, match="syntax error"):
+        server.zip_select_query_result({"status": "error", "message": "syntax error"})

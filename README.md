@@ -2,7 +2,7 @@
 
 > **WARNING ⚠️: This is still under construction**
 
-A wrapper around the [mcp-clickhouse server](https://github.com/ClickHouse/mcp-clickhouse) adding a [cBioPortal-specific system prompt](https://github.com/cBioPortal/cbioportal-mcp/blob/main/src/cbioportal_mcp/prompts/cbioportal_prompt.py).
+A wrapper around the [mcp-clickhouse server](https://github.com/ClickHouse/mcp-clickhouse) adding a [cBioPortal-specific system prompt](src/cbioportal_mcp/resources/system-prompt.md), query guides, statistical analysis tools, and interactive MCP Apps visualizations.
 
 ## Installation
 
@@ -104,8 +104,9 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The survival statistics and the `survival_curve` data contract are covered by unit tests
-in [`tests/`](tests/) and run without a live ClickHouse instance (the DB is faked).
+The statistical modules, OQL parser, data apps, charts, guides, and MCP Apps UI wiring are covered
+by DB-free unit tests in [`tests/`](tests/) (live ClickHouse tests skip automatically unless
+`CLICKHOUSE_HOST` is configured).
 
 ## License
 

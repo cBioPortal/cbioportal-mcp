@@ -13,9 +13,9 @@ All numbers below were verified against the live public deployment on 2026-09-03
 
 **Phase A — done (2026-09-03).** `src/cbioportal_mcp/meta_stats.py`, the
 `cross_study_alteration_frequency` tool and its helpers in `server.py` (section "Cross-study
-alteration frequency (meta-analysis) app"), `tests/test_meta_stats.py` (28 tests) and
-`tests/test_cross_study.py` (32 tests). Handoff note: `cross_study_phase_a_notes.md`. Where the
-implementation deviates from the sections below, the implementation wins:
+alteration frequency (meta-analysis) app"), `tests/test_meta_stats.py` and
+`tests/test_cross_study.py`. Where the implementation deviates from the sections below, the
+implementation wins:
 
 - **Overlap guard is per pair, not all-or-nothing.** The smaller (fewer profiled) study of each
   overlapping pair gets `status: "overlap"` plus `overlaps_with`, and pooling proceeds over the
@@ -29,27 +29,26 @@ implementation deviates from the sections below, the implementation wins:
   single study), panels, sample-type mix. All recorded in `provenance`.
 - **`min_profiled` must be at least 1**; the tool is registered without a `ui://` app until Phase B
   ships the widget.
-- **R fixture still to add**: no R in the development environment; the `metafor` snippet is in the
-  Phase A notes for whoever has one.
+- **R fixture still to add**: no R in the development environment; run
+  `metafor::rma(ai=..., ni=..., measure="PLO", method="DL")` to add a 5-study cross-check fixture.
 
-**Phase B — done (2026-09-03).** `frontend/forest/` (gitignored source, Vite + ext-apps `App`
+**Phase B — done (2026-09-03).** `frontend/forest/` (tracked source, Vite + ext-apps `App`
 SDK, custom inline SVG) → `resources/widgets/forest.html`; `ui.FOREST_UI_URI`; the `forest_widget`
-resource and `app=ui.app_config(ui.FOREST_UI_URI)` on the tool; four UI-wiring tests including one
-that pins the tool's `_meta["ui"].resourceUri` through `mcp.get_tool`. Handoff note:
-`cross_study_phase_b_notes.md`. Deviations from §6: badges are the short tokens `overlap`,
-`n < 10`, `not on panel` (the partner study lives in the tooltip and warnings); the preview path
-bakes in four *real* captured payloads (`?case=example|many|overlap|notcovered`, plus `error`)
-rather than synthetic data; the fixed-effect estimate is drawn as a dashed reference diamond under
-the random-effects one. Rendered and checked in headless Chromium in both themes.
+resource (`app=ui.resource_app_config()`) and `app=ui.tool_app_config(ui.FOREST_UI_URI)` on the
+tool; UI-wiring tests pinning the tool's `_meta["ui"].resourceUri`. Deviations from §6: badges are
+the short tokens `overlap`, `n < 10`, `not on panel` (the partner study lives in the tooltip and
+warnings); dev-mode `?preview=1` uses real captured payloads (`?case=example|many|overlap|notcovered`,
+plus `error`) kept out of the production bundle; the fixed-effect estimate is drawn as a dashed
+reference diamond under the random-effects one. Rendered and checked in headless Chromium in both
+themes.
 
 **Phase C — done (2026-09-03).** Routing edits in `statistical-tests-guide.md` (study-vs-study row,
 scope limits, covered/uncovered examples, template, forbidden shapes), `mutation-frequency-guide.md`
 ("Across named studies" section), `system-prompt.md`, `study-resolution-guide.md` ("Same Cohort,
-Several Releases"), `common-pitfalls.md`; manual tests 5.2 and 7.11; a guide-coverage test; and the
-optional `sql/6-cross-study-views.sql` (`gene_alteration_counts_per_study`), whose body was verified
-live to reproduce the tool's counts. Handoff note: `cross_study_phase_c_notes.md`. **Still open:** the
-live-host manual test (needs a host connected to a server running this branch), the R fixture, and
-the `frontend/` gitignore decision.
+Several Releases"), `common-pitfalls.md`; manual tests 5.2 and 7.11; a guide-coverage test; and
+`sql/6-cross-study-views.sql` (`gene_alteration_counts_per_study`, with `SQL SECURITY INVOKER`),
+whose body was verified live to reproduce the tool's counts. **Still open:** the live-host manual
+test (needs a host connected to a server running this branch) and the R `metafor` reference fixture.
 
 Live reconciliation (§8 checklist), executed twice on 2026-09-03 — by replaying the tool's own SQL
 through the connected MCP, then directly against ClickHouse Cloud with the real tool — with
@@ -374,9 +373,8 @@ Heterogeneity: Q = 9.81 (df 1), p = 0.0017, I² = 90%      * crude totals, not t
 - Host light/dark theming, hover tooltip with the raw counts, `?preview=1` bakes in the LUAD example for
   headless-Chromium QA in both themes.
 
-Reminder from the earlier widget work: `frontend/` is gitignored, so the widget *source* only exists on
-the developer's machine while the built bundle is committed. `frontend/forest/` will be the sixth such
-tree; whether to un-ignore them is still an open call.
+Widget sources live under `frontend/` (tracked; `node_modules/` and `dist/` remain gitignored)
+while the built self-contained HTML bundles are committed under `src/cbioportal_mcp/resources/widgets/`.
 
 ## 7. Guides, prompt and routing
 
@@ -460,12 +458,10 @@ NSCLC bucket, or if it hands the comparison off to R.
 
 | Phase | Scope | Done when |
 |---|---|---|
-| **A — core** | `meta_stats.py` + tests; tool, SQL (§4), cancer-type resolution, overlap guard, payload, `_with_provenance`; `tests/test_cross_study.py`; live reconciliation checklist | suite green (currently 283 passed, 2 pre-existing `test_survival_curve` failures); the checklist in §8 matches |
+| **A — core** | `meta_stats.py` + tests; tool, SQL (§4), cancer-type resolution, overlap guard, payload, `_with_provenance`; `tests/test_cross_study.py`; live reconciliation checklist | unit suite green; the checklist in §8 matches |
 | **B — widget** | `frontend/forest/` → `resources/widgets/forest.html`; `ui.FOREST_UI_URI`; `?preview=1`; both themes verified in headless Chromium; `test_cross_study.py` asserts the `ui://` linkage like `test_cooccurrence.py` does | renders the LUAD example offline; tool `_meta["ui"]` points at the resource |
-| **C — routing** | guide / prompt edits (§7), `MANUAL_TOOL_TESTS.md`, guide-coverage tests; optional `sql/6-cross-study-views.sql` with `gene_alteration_counts_per_study(studies, gene, alteration, oncotree_codes)` for raw-SQL parity | the target prompt passes the manual test in a live host |
+| **C — routing** | guide / prompt edits (§7), `MANUAL_TOOL_TESTS.md`, guide-coverage tests; `sql/6-cross-study-views.sql` with `gene_alteration_counts_per_study(studies, gene, alteration, oncotree_codes)` for raw-SQL parity | the target prompt passes the manual test in a live host |
 | **Later** | multi-gene (`genes` list ≤ `MAX_ANALYSIS_GENES`, one forest panel per gene); "any alteration" multi-profile denominators; pairwise BH-corrected Fisher for k > 2; `studies` on `survival_curve` with study-stratified log-rank, reusing the same study-set resolver and overlap guard | — |
-
-Each phase is one handoff note (`cross_study_phase_<x>_notes.md`), no commits unless asked.
 
 ## 11. Risks, open questions, non-goals
 

@@ -113,12 +113,13 @@ _UNSUPPORTED = {
 MAX_TRACKS = 50
 MAX_GENES_PER_TRACK = 50
 MAX_QUERY_CHARS = 4000
+MAX_CODON = 10**9
 
-_AA = "ACDEFGHIKLMNPQRSTVWYX*"
-_GENE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-_PROTEIN_CHANGE_RE = re.compile(r"^[A-Za-z0-9_*?.>+=-]+$")
-_CODON_RE = re.compile(r"^[A-Za-z*]?(\d+)$")
-_RANGE_RE = re.compile(r"^\(\s*(\d*)\s*-\s*(\d*)\s*(\*?)\s*\)$")
+_AA = "ACDEFGHIKLMNPQRSTUVWYX*"
+_GENE_RE = re.compile(r"^(?=.*[A-Za-z0-9])[A-Za-z0-9._-]+\Z")
+_PROTEIN_CHANGE_RE = re.compile(r"^[A-Za-z0-9_*?.>+=-]+\Z")
+_CODON_RE = re.compile(r"^[A-Za-z*]?(\d+)\Z")
+_RANGE_RE = re.compile(r"^\(\s*(\d*)\s*-\s*(\d*)\s*(\*?)\s*\)\Z")
 # A bare word after "GENE:" is a shorthand value only when it is shaped like a protein
 # change; anything else (KRAS, CDKN2A) starts the next gene.
 _PROTEIN_SHAPE_RE = re.compile(
@@ -138,7 +139,8 @@ _THREE_LETTER = {
     "Pro": "P", "Ser": "S", "Thr": "T", "Trp": "W", "Tyr": "Y", "Val": "V", "Ter": "*",
     "Sec": "U", "Xaa": "X",
 }  # fmt: skip
-_THREE_LETTER_RE = re.compile("|".join(_THREE_LETTER))
+_THREE_LETTER_LOWER = {k.lower(): v for k, v in _THREE_LETTER.items()}
+_THREE_LETTER_RE = re.compile("|".join(_THREE_LETTER), re.IGNORECASE)
 
 _TOKEN_RE = re.compile(
     r"""
@@ -182,11 +184,10 @@ class MutationFilter:
         if self.kind == "position":
             return start == self.value
         lo, hi, contained = self.value  # type: ignore[misc]
-        lo = 1 if lo is None else lo
-        hi = 10**9 if hi is None else hi
+        lo_bound = 1 if lo is None else lo
         if contained:
-            return start >= lo and end <= hi
-        return start <= hi and end >= lo
+            return start >= lo_bound and (hi is None or end <= hi)
+        return end >= lo_bound and (hi is None or start <= hi)
 
 
 @dataclass(frozen=True)
@@ -211,6 +212,9 @@ class Command:
             if self.germline is True and status != "germline":
                 return False
             if self.germline is False and status == "germline":
+                return False
+        elif self.alteration == "FUSION":
+            if str(row.get("mutation_status") or "").lower() == "uncalled":
                 return False
         elif self.alteration in ("AMP", "HOMDEL"):
             raw = row.get("cna_alteration")
@@ -304,7 +308,9 @@ def one_letter_protein_change(value: str) -> str:
     s = str(value).strip()
     if s[:2].lower() == "p.":
         s = s[2:]
-    return _THREE_LETTER_RE.sub(lambda m: _THREE_LETTER[m.group()], s)
+    if s.upper() == PROMOTER:
+        return s
+    return _THREE_LETTER_RE.sub(lambda m: _THREE_LETTER_LOWER[m.group().lower()], s)
 
 
 # ---------------------------------------------------------------------------
@@ -365,7 +371,21 @@ def _parse_range(token: str) -> tuple[MutationFilter, list[str]]:
     head, _, rest = token.partition("(")
     body, _, suffix = rest.partition(")")
     body = "(" + body + ")"
-    mods = [m.upper() for m in (head.split("_") + suffix.split("_")) if m]
+    mods: list[str] = []
+    if head:
+        if not head.endswith("_"):
+            raise ValueError(f"Could not read modifier prefix on codon range {token!r}.")
+        head_parts = head[:-1].split("_")
+        if any(not p for p in head_parts):
+            raise ValueError(f"Empty modifier segment on codon range {token!r}.")
+        mods.extend(p.upper() for p in head_parts)
+    if suffix:
+        if not suffix.startswith("_"):
+            raise ValueError(f"Could not read modifier suffix on codon range {token!r}.")
+        suffix_parts = suffix[1:].split("_")
+        if any(not p for p in suffix_parts):
+            raise ValueError(f"Empty modifier segment on codon range {token!r}.")
+        mods.extend(p.upper() for p in suffix_parts)
     bad = [m for m in mods if m not in MODIFIERS]
     if bad:
         raise ValueError(f"Unknown modifier {bad[0]!r} on codon range {body}.")
@@ -378,6 +398,8 @@ def _parse_range(token: str) -> tuple[MutationFilter, list[str]]:
         raise ValueError(f"The codon range {body!r} needs a start and/or an end.")
     if (lo is not None and lo < 1) or (hi is not None and hi < 1):
         raise ValueError(f"Codon positions start at 1; got {body!r}.")
+    if (lo is not None and lo > MAX_CODON) or (hi is not None and hi > MAX_CODON):
+        raise ValueError(f"Codon positions must be <= {MAX_CODON}; got {body!r}.")
     if lo is not None and hi is not None and lo > hi:
         raise ValueError(f"The codon range {body!r} starts after it ends.")
     contained = bool(range_match.group(3))
@@ -392,9 +414,14 @@ def _parse_value(kind: str, word: str) -> tuple[MutationFilter, list[str]]:
     if not base:
         raise ValueError(f"{word!r} is a modifier, not a mutation value.")
     upper = base.upper()
+    if upper in _UNSUPPORTED:
+        raise ValueError(f"{upper} is not supported in alteration queries: {_UNSUPPORTED[upper]}.")
+    if upper in ALTERATIONS:
+        raise ValueError(f"{word!r} is an alteration keyword, not a mutation value.")
     if upper in MUTATION_CLASSES:
         return MutationFilter("class", upper, upper), mods
-    if upper == PROMOTER:
+    stripped_p = base[2:] if base[:2].lower() == "p." else base
+    if stripped_p.upper() == PROMOTER:
         return MutationFilter("protein_change", PROMOTER, PROMOTER), mods
     change = one_letter_protein_change(base)
     codon = _CODON_RE.match(change)
@@ -402,6 +429,8 @@ def _parse_value(kind: str, word: str) -> tuple[MutationFilter, list[str]]:
         position = int(codon.group(1))
         if position < 1:
             raise ValueError(f"Codon positions start at 1; got {base!r}.")
+        if position > MAX_CODON:
+            raise ValueError(f"Codon positions must be <= {MAX_CODON}; got {base!r}.")
         return MutationFilter("position", position, change.upper()), mods
     if not change or not _PROTEIN_CHANGE_RE.match(change):
         raise ValueError(f"{word!r} is not a mutation class, protein change or codon range.")
@@ -619,7 +648,9 @@ def parse_track_list(items) -> list[Track]:
         return parse_alteration_query(items)
     if not isinstance(items, (list, tuple)) or not items:
         raise ValueError("Give the tracks as an OQL string or a non-empty list of OQL strings.")
-    texts = [str(item) for item in items]
+    if any(not isinstance(item, str) for item in items):
+        raise ValueError("Every track definition must be an OQL string.")
+    texts = list(items)
     if any(not t.strip() for t in texts):
         raise ValueError("Track definitions cannot be empty strings.")
     return parse_alteration_query("\n".join(texts))
@@ -721,49 +752,61 @@ def describe_track(track: Track) -> dict:
 
 
 def _sql_str(value: str) -> str:
-    return "'" + str(value).replace("\\", "\\\\").replace("'", "''") + "'"
+    s = str(value)
+    if "\x00" in s:
+        raise ValueError("NUL bytes are not allowed in SQL string literals.")
+    return "'" + s.replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 # SQL twins of normalize_protein_change / protein_range. Character classes instead of
 # backslash escapes, so no layer of string escaping can change the pattern.
-_SQL_CHANGE = "upper(replaceRegexpOne(trimBoth(mutation_variant), '^[pP][.]', ''))"
-_SQL_START = "toInt64OrZero(extract(mutation_variant, '[0-9]+'))"
+# coalesce(..., '') ensures ClickHouse 3-valued logic matches Python's None -> '' handling.
+_SQL_VAR = "coalesce(mutation_variant, '')"
+_SQL_CHANGE = f"upper(replaceRegexpOne(trimBoth({_SQL_VAR}), '^[pP][.]', ''))"
+_SQL_START = f"toInt64OrZero(extract({_SQL_VAR}, '[0-9]+'))"
 _SQL_END = (
-    "greatest(" + _SQL_START + ", if(match(mutation_variant, '_[A-Za-z*]*[0-9]+'), "
-    "toInt64OrZero(extract(mutation_variant, '_[A-Za-z*]*([0-9]+)')), 0))"
+    "greatest("
+    + _SQL_START
+    + f", if(match({_SQL_VAR}, '_[A-Za-z*]*[0-9]+'), "
+    + f"toInt64OrZero(extract({_SQL_VAR}, '_[A-Za-z*]*([0-9]+)')), 0))"
 )
 
 
 def _sql_mutation_filter(f: MutationFilter) -> str:
     if f.kind == "class":
         types = ", ".join(_sql_str(t) for t in sorted(MUTATION_CLASSES[str(f.value)]))
-        return f"mutation_type IN ({types})"
+        return f"coalesce(mutation_type, '') IN ({types})"
     if f.kind == "protein_change":
         return f"{_SQL_CHANGE} = {_sql_str(str(f.value))}"
     if f.kind == "position":
         return f"{_SQL_START} = {int(f.value)}"  # type: ignore[call-overload]
     lo, hi, contained = f.value  # type: ignore[misc]
-    lo = 1 if lo is None else int(lo)
-    hi = 10**9 if hi is None else int(hi)
+    lo_bound = 1 if lo is None else int(lo)
     if contained:
-        return f"({_SQL_START} >= {lo} AND {_SQL_END} <= {hi})"
-    return f"({_SQL_START} > 0 AND {_SQL_START} <= {hi} AND {_SQL_END} >= {lo})"
+        if hi is None:
+            return f"({_SQL_START} >= {lo_bound})"
+        return f"({_SQL_START} >= {lo_bound} AND {_SQL_END} <= {int(hi)})"
+    if hi is None:
+        return f"({_SQL_START} > 0 AND {_SQL_END} >= {lo_bound})"
+    return f"({_SQL_START} > 0 AND {_SQL_START} <= {int(hi)} AND {_SQL_END} >= {lo_bound})"
 
 
 def _sql_base(c: Command) -> str:
     parts = [f"variant_type = {_sql_str(VARIANT_TYPE[c.alteration])}"]
     if c.alteration == "MUT":
-        parts.append("lower(mutation_status) != 'uncalled'")
+        parts.append("lower(coalesce(mutation_status, '')) != 'uncalled'")
         if c.germline is True:
-            parts.append("lower(mutation_status) = 'germline'")
+            parts.append("lower(coalesce(mutation_status, '')) = 'germline'")
         elif c.germline is False:
-            parts.append("lower(mutation_status) != 'germline'")
+            parts.append("lower(coalesce(mutation_status, '')) != 'germline'")
+    elif c.alteration == "FUSION":
+        parts.append("lower(coalesce(mutation_status, '')) != 'uncalled'")
     elif c.alteration == "AMP":
         parts.append("cna_alteration = 2")
     elif c.alteration == "HOMDEL":
         parts.append("cna_alteration = -2")
     if c.driver:
-        parts.append("lower(driver_filter) = 'putative_driver'")
+        parts.append("lower(coalesce(driver_filter, '')) = 'putative_driver'")
     return "(" + " AND ".join(parts) + ")"
 
 

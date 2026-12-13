@@ -60,10 +60,9 @@ WES10 = [f"s{i}" for i in range(1, 11)]  # s1..s10, all WES-profiled
 
 def test_payload_basic_contingency(monkeypatch):
     # TP53 altered in s1-s4, KRAS in s1,s2,s5 -> both=2, A-only=2, B-only=1, neither=5.
-    events = (
-        [_ev(s, "TP53") for s in ["s1", "s2", "s3", "s4"]]
-        + [_ev(s, "KRAS") for s in ["s1", "s2", "s5"]]
-    )
+    events = [_ev(s, "TP53") for s in ["s1", "s2", "s3", "s4"]] + [
+        _ev(s, "KRAS") for s in ["s1", "s2", "s5"]
+    ]
     _setup(monkeypatch, events, WES10)
     p = server._build_cooccurrence_payload("study", ["TP53", "KRAS"], None)
 
@@ -85,10 +84,9 @@ def test_payload_basic_contingency(monkeypatch):
 
 
 def test_payload_mutual_exclusivity(monkeypatch):
-    events = (
-        [_ev(s, "TP53") for s in ["s1", "s2", "s3"]]
-        + [_ev(s, "KRAS") for s in ["s4", "s5", "s6"]]
-    )
+    events = [_ev(s, "TP53") for s in ["s1", "s2", "s3"]] + [
+        _ev(s, "KRAS") for s in ["s4", "s5", "s6"]
+    ]
     _setup(monkeypatch, events, WES10)
     p = server._build_cooccurrence_payload("study", ["TP53", "KRAS"], None)
     pair = p["pairs"][0]
@@ -131,9 +129,10 @@ def test_payload_dedupes_and_caps_genes(monkeypatch):
     # "TP53" and "tp53" are distinct symbols (validator is case-preserving); the
     # list is just de-duplicated exactly and capped.
     assert len(p["genes"]) == server.MAX_COOCCURRENCE_GENES
-    assert p["genes"] == (["TP53", "tp53"] + [f"G{i}" for i in range(20)])[
-        : server.MAX_COOCCURRENCE_GENES
-    ]
+    assert (
+        p["genes"]
+        == (["TP53", "tp53"] + [f"G{i}" for i in range(20)])[: server.MAX_COOCCURRENCE_GENES]
+    )
 
 
 def test_payload_fewer_than_two_genes_errors(monkeypatch):

@@ -1,0 +1,19 @@
+{
+  "name": "cbioportal-charts-widget",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "MCP Apps generic chart widgets (ui://cbioportal/pie|bar|line|histogram). One self-contained HTML bundle that dispatches on the tool result's `kind`, consumed by the Python server.",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "1.0.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vite": "^6.0.7",
+    "vite-plugin-singlefile": "^2.1.0"
+  }
+}

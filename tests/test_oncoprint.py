@@ -50,7 +50,7 @@ def test_is_float(value, expected):
 
 def test_event_filter_reuses_alteration_configs():
     f = server._oncoprint_event_filter(["mutation", "amplification"])
-    assert "variant_type = 'mutation' AND mutation_status != 'UNCALLED'" in f
+    assert "variant_type = 'mutation' AND lower(coalesce(mutation_status, '')) != 'uncalled'" in f
     assert "variant_type = 'cna' AND cna_alteration = 2" in f
     assert " OR " in f
 
@@ -347,3 +347,42 @@ def test_oncoprint_happy_path(monkeypatch):
     assert "error" not in out
     assert out["genes"] == ["KRAS", "TP53", "PIK3CA"]
     assert out["n_samples_shown"] == 6
+
+
+def test_oncoprint_gene_stats_intersects_with_profiled_never_over_100():
+    cells = {
+        "TP53": {
+            "s1": {"cna": None, "mut": "missense", "sv": False},
+            "s_unprof": {"cna": "amp", "mut": None, "sv": False},
+        }
+    }
+    profiled = {"TP53": {"s1"}}
+    stats = server._oncoprint_gene_stats(["TP53"], cells, profiled)[0]
+    assert stats["altered"] == 1 and stats["profiled"] == 1 and stats["freq_pct"] == 100.0
+
+
+def test_oncoprint_patient_clinical_track_populates_unaltered_samples(monkeypatch):
+    def fake_query(q):
+        if "FROM clinical_data_derived" in q:
+            return [
+                {
+                    "sample_unique_id": "",
+                    "patient_unique_id": "p1",
+                    "attribute_value": "Female",
+                    "type": "patient",
+                },
+                {
+                    "sample_unique_id": "",
+                    "patient_unique_id": "p2",
+                    "attribute_value": "Male",
+                    "type": "patient",
+                },
+            ]
+        if "FROM sample_derived" in q:
+            return [{"sample_unique_id": "s2", "patient_unique_id": "p2"}]
+        raise AssertionError(f"unexpected query: {q}")
+
+    monkeypatch.setattr(server, "run_select_query", fake_query)
+    # s1 is altered (in sample_to_patient); s2 is unaltered (missing from sample_to_patient).
+    tracks = server._fetch_clinical_tracks("study", ["s1", "s2"], {"s1": "p1"}, ["SEX"])
+    assert tracks[0]["values"] == {"s1": "Female", "s2": "Male"}

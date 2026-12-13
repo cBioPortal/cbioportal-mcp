@@ -231,7 +231,7 @@ def test_small_curves_are_not_binned(monkeypatch):
     monkeypatch.setattr(server, "run_select_query", _make_fake(SIX))
     g = server._build_survival_payload("study", "OS", None, None, None)["groups"][0]
     assert "curve_binned" not in g
-    assert len(g["curve"]) == 6  # t=0 anchor + 5 distinct times
+    assert len(g["curve"]) == 1 + len({t for _, t, _ in SIX})  # t=0 anchor + 6 distinct times
 
 
 def test_large_curves_are_binned_to_the_cap(monkeypatch):
@@ -266,7 +266,7 @@ def test_binned_curve_still_spans_the_full_follow_up(monkeypatch):
     curve = p["groups"][0]["curve"]
     assert curve[0]["time"] == 0 and curve[0]["survival"] == 1.0
     assert curve[-1]["time"] == max(t for _, t, _ in data)
-    assert curve[-1]["time"] >= p["time_ticks"][-1]
+    assert p["time_ticks"][-2] < curve[-1]["time"] <= p["time_ticks"][-1]
 
 
 def test_binning_is_applied_per_group(monkeypatch):

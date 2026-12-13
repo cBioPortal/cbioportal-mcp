@@ -470,12 +470,21 @@ class FakeDB:
             ]
         if "SELECT DISTINCT sample_unique_id" in q:
             wanted = set(self._in_list(q, r"upper\(attribute_value\)") or [])
-            return [
-                {"sample_unique_id": s}
-                for s in sorted(
-                    {c["sample_unique_id"] for c in rows if c["attribute_value"].upper() in wanted}
-                )
-            ]
+            matched = {
+                c["sample_unique_id"]
+                for c in rows
+                if c["sample_unique_id"] and c["attribute_value"].upper() in wanted
+            }
+            if "UNION DISTINCT" in q:
+                pat_wanted = {
+                    c["patient_unique_id"]
+                    for c in rows
+                    if not c["sample_unique_id"] and c["attribute_value"].upper() in wanted
+                }
+                for s in self.samples.values():
+                    if s["patient_unique_id"] in pat_wanted:
+                        matched.add(s["sample_unique_id"])
+            return [{"sample_unique_id": s} for s in sorted(matched)]
         if "SELECT DISTINCT patient_unique_id, attribute_value" in q:
             pairs = {(c["patient_unique_id"], c["attribute_value"]) for c in rows}
             return [{"patient_unique_id": p, "attribute_value": v} for p, v in sorted(pairs)]

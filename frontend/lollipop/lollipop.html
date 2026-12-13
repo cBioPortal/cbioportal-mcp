@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mutation Lollipop</title>
+<!--
+  cBioPortal MCP — Mutation lollipop widget (MCP Apps / ui:// resource).
+
+  This file is the SOURCE shell. The shipped widget at
+  src/cbioportal_mcp/resources/widgets/lollipop.html is BUILT from here by Vite
+  (`npm run build` in frontend/lollipop), which inlines src/main.ts and the
+  @modelcontextprotocol/ext-apps App SDK into a single self-contained HTML file.
+
+  The plot is driven by the `mutation_diagram` tool's structured result,
+  delivered by the host over the MCP Apps (io.modelcontextprotocol/ui) protocol.
+  Unlike the other widgets, this one fetches the gene's protein length + Pfam
+  domains from Genome Nexus at render time (allowed via the tool's CSP). See
+  src/main.ts for the data contract and host wiring.
+-->
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1a1a1a;
+    --muted: #666;
+    --grid: #ececef;
+    --panel: #f7f7f8;
+    --border: #e0e0e0;
+    --axis: #b8b8bf;
+    --backbone: #d7d7dd;
+    --stem: #9a9aa3;
+    --head-stroke: rgba(0, 0, 0, 0.35);
+    --domain-label: #ffffff;
+    --mut-truncating: #1a1a1a;
+  }
+  :root[data-theme="dark"] {
+    --bg: #1e1e22;
+    --fg: #e8e8ea;
+    --muted: #a0a0a8;
+    --grid: #2f2f36;
+    --panel: #26262b;
+    --border: #3a3a42;
+    --axis: #54545e;
+    --backbone: #45454e;
+    --stem: #74747e;
+    --head-stroke: rgba(255, 255, 255, 0.55);
+    --domain-label: #ffffff;
+    --mut-truncating: #d0d0d8;
+  }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 13px; line-height: 1.4;
+  }
+  #root { padding: 12px 14px 16px; box-sizing: border-box; position: relative; }
+  .ll-header { margin-bottom: 4px; }
+  .ll-title { font-size: 15px; font-weight: 600; }
+  .ll-title .ll-gene { font-style: italic; }
+  .ll-subtitle { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .ll-chart-wrap { position: relative; overflow-x: auto; }
+  .ll-chart { height: auto; display: block; max-width: 100%; }
+  .ll-axis-line { stroke: var(--axis); stroke-width: 1; }
+  .ll-tick { stroke: var(--axis); stroke-width: 1; }
+  .ll-grid { stroke: var(--grid); stroke-width: 1; }
+  .ll-axis-text { fill: var(--muted); font-size: 10.5px; }
+  .ll-axis-title { fill: var(--muted); font-size: 11px; }
+  .ll-stem { stroke: var(--stem); stroke-width: 1.2; }
+  .ll-head { stroke: var(--head-stroke); stroke-width: 1; cursor: pointer; }
+  .ll-mut-label { fill: var(--fg); font-size: 10px; }
+  .ll-backbone { fill: var(--backbone); }
+  .ll-domain { cursor: pointer; }
+  .ll-domain-label { fill: var(--domain-label); font-size: 10px; font-weight: 600; pointer-events: none; }
+  .ll-domain-note { fill: var(--muted); font-size: 10px; font-style: italic; }
+  .ll-legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 8px 0 2px; align-items: center; }
+  .ll-legend-title { color: var(--muted); font-size: 11px; margin-right: 2px; }
+  .ll-legend-item { display: flex; align-items: center; gap: 5px; font-size: 11.5px; }
+  .ll-swatch { width: 12px; height: 12px; border-radius: 50%; flex: 0 0 auto; border: 1px solid var(--border); }
+  .ll-warnings { margin-top: 10px; color: var(--muted); font-size: 11.5px; }
+  .ll-warnings ul { margin: 2px 0 0; padding-left: 18px; }
+  .ll-notes { margin-top: 8px; color: var(--muted); font-size: 11px; font-style: italic; }
+  .ll-state {
+    display: flex; align-items: center; justify-content: center;
+    min-height: 160px; color: var(--muted); text-align: center; padding: 24px;
+  }
+  .ll-state.error { color: #d62728; }
+  .ll-tooltip {
+    position: absolute; pointer-events: none; z-index: 5;
+    background: var(--panel); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 8px; font-size: 11.5px; line-height: 1.5; max-width: 280px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+    transform: translate(-50%, calc(-100% - 14px));
+    opacity: 0; transition: opacity 0.08s ease-out;
+  }
+  .ll-tooltip.ll-show { opacity: 1; }
+  .ll-tt-title { font-weight: 600; margin-bottom: 3px; }
+  .ll-tt-row { display: flex; align-items: center; gap: 6px; }
+  .ll-tt-swatch { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
+  .ll-tt-desc { color: var(--muted); white-space: normal; margin-top: 2px; }
+  .ll-region { fill: #1f77b4; opacity: 0.10; }
+  .ll-region-note { margin-top: 4px; font-size: 12px; color: var(--fg); }
+</style>
+</head>
+<body>
+<div id="root"><div class="ll-state">Loading mutation lollipop…</div></div>
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>

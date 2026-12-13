@@ -16,6 +16,8 @@ never touch the ``FastMCP`` instance whose construction we are fixing up. Our ow
 
 from __future__ import annotations
 
+import functools
+import inspect
 import logging
 
 logger = logging.getLogger(__name__)
@@ -34,13 +36,21 @@ def patch_fastmcp_removed_kwargs() -> None:
         return
     try:
         import fastmcp
-    except Exception:  # pragma: no cover - fastmcp is a hard dependency
+    except ImportError:  # pragma: no cover - fastmcp is a hard dependency
         return
 
     original_init = fastmcp.FastMCP.__init__
+    sig = inspect.signature(original_init)
+    # FastMCP 3.x still accepts **kwargs in __init__ only to raise TypeError inside
+    # _check_removed_kwargs(kwargs), so only skip when the kwarg is a named parameter.
+    missing = tuple(k for k in _REMOVED_FASTMCP_KWARGS if k not in sig.parameters)
+    if not missing:
+        _patched = True
+        return
 
+    @functools.wraps(original_init)
     def _init(self, *args, **kwargs):
-        for dead in _REMOVED_FASTMCP_KWARGS:
+        for dead in missing:
             if kwargs.pop(dead, None) is not None:
                 logger.debug("Dropped FastMCP kwarg %r removed in fastmcp 3.x", dead)
         return original_init(self, *args, **kwargs)

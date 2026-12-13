@@ -93,6 +93,9 @@ def log2_odds_ratio(a: int, b: int, c: int, d: int) -> float:
 
     Positive => the two genes tend to co-occur; negative => mutual exclusivity.
     """
+    a, b, c, d = int(a), int(b), int(c), int(d)
+    if min(a, b, c, d) < 0:
+        raise ValueError("Contingency counts must be non-negative.")
     aa, bb, cc, dd = a + 0.5, b + 0.5, c + 0.5, d + 0.5
     return math.log2((aa * dd) / (bb * cc))
 
@@ -106,6 +109,8 @@ def benjamini_hochberg(pvalues: Sequence[float]) -> list[float]:
     n = len(pvalues)
     if n == 0:
         return []
+    if any(not math.isfinite(p) or p < 0.0 or p > 1.0 for p in pvalues):
+        raise ValueError("p-values must be finite numbers within [0, 1].")
     order = sorted(range(n), key=lambda i: pvalues[i])
     q = [0.0] * n
     running_min = 1.0
@@ -322,11 +327,16 @@ def stratified_association_test(
             result["method"] = "cmh_chi_square"
             result["p_value"] = cmh["p_value"]
             result["chi_square"] = cmh["chi_square"]
-    # Finite log2 odds ratio for ranking and colouring: +0.5 to every cell of every
-    # stratum when the plain MH ratio is 0 or infinite.
+    # Finite log2 odds ratio for ranking and colouring: +0.5 to every cell of
+    # each *informative* stratum when the plain MH ratio is 0 or infinite.
+    # Uninformative strata (zero margin) carry no odds-ratio information and
+    # must not enter the Haldane correction, or many (0, 0, 0, N) strata bias
+    # (and can even flip the sign of) the log2 OR.
     ratio = result["mh_odds_ratio"]
-    if ratio is None or ratio == 0.0 or math.isinf(ratio):
-        corrected = [(a + 0.5, b + 0.5, c + 0.5, d + 0.5) for a, b, c, d in cleaned]
+    if not informative:
+        result["log2_mh_odds_ratio"] = 0.0
+    elif ratio is None or ratio == 0.0 or math.isinf(ratio):
+        corrected = [(a + 0.5, b + 0.5, c + 0.5, d + 0.5) for a, b, c, d in informative]
         num = sum(a * d / (a + b + c + d) for a, b, c, d in corrected)
         den = sum(b * c / (a + b + c + d) for a, b, c, d in corrected)
         result["log2_mh_odds_ratio"] = math.log2(num / den) if num and den else 0.0

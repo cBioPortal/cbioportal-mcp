@@ -42,7 +42,7 @@ def _z(conf_level: float) -> float:
 def _validate_study(altered: int, profiled: int) -> tuple[int, int]:
     try:
         a, n = int(altered), int(profiled)
-    except (TypeError, ValueError) as e:
+    except (TypeError, ValueError, OverflowError) as e:
         raise ValueError(f"study counts must be integers, got ({altered!r}, {profiled!r})") from e
     if n <= 0:
         raise ValueError(f"profiled count must be > 0, got {n}")
@@ -119,8 +119,8 @@ def heterogeneity(q: float, df: int) -> tuple[float, float]:
     """``(I-squared as a fraction in [0, 1], p-value of Cochran's Q)``."""
     if df < 1:
         raise ValueError("df must be >= 1")
-    if q < 0.0:
-        raise ValueError("Q cannot be negative")
+    if not math.isfinite(q) or q < 0.0:
+        raise ValueError("Q must be finite and non-negative")
     i2 = max(0.0, (q - df) / q) if q > 0.0 else 0.0
     return i2, chi_square_sf(q, df)
 
@@ -156,13 +156,19 @@ def pooled_proportion(studies: Sequence[Study], conf_level: float = 0.95) -> dic
     vs = [v for _, v in effects]
 
     w = [1.0 / v for v in vs]
-    sum_w = sum(w)
-    y_fe = sum(wi * yi for wi, yi in zip(w, ys, strict=True)) / sum_w
+    sum_w = math.fsum(w)
+    y_fe = math.fsum(wi * yi for wi, yi in zip(w, ys, strict=True)) / sum_w
     se_fe = math.sqrt(1.0 / sum_w)
 
-    q = sum(wi * (yi - y_fe) ** 2 for wi, yi in zip(w, ys, strict=True))
+    q = math.fsum(wi * (yi - y_fe) ** 2 for wi, yi in zip(w, ys, strict=True))
     df = k - 1
-    c = sum_w - sum(wi * wi for wi in w) / sum_w
+    # Split out the largest weight to avoid subtractive cancellation in
+    # sum(w) - sum(w^2) / sum(w) when one study dominates.
+    max_idx = max(range(k), key=lambda i: w[i])
+    w_max = w[max_idx]
+    w_rest = [wi for i, wi in enumerate(w) if i != max_idx]
+    s_rest = math.fsum(w_rest)
+    c = (2.0 * w_max * s_rest + s_rest * s_rest - math.fsum(wi * wi for wi in w_rest)) / sum_w
     tau2 = max(0.0, (q - df) / c) if c > 0.0 else 0.0
 
     w_re = [1.0 / (v + tau2) for v in vs]
@@ -227,10 +233,11 @@ def homogeneity_test(studies: Sequence[Study], min_expected: float = 5.0) -> dic
             "k": k,
         }
 
+    q_prop = (total_profiled - total_altered) / total_profiled
     expected = []
     for _, n in cleaned:
         expected.append(n * p)
-        expected.append(n * (1.0 - p))
+        expected.append(n * q_prop)
     min_cell = min(expected)
 
     if k == 2 and min_cell < min_expected:
@@ -247,7 +254,7 @@ def homogeneity_test(studies: Sequence[Study], min_expected: float = 5.0) -> dic
     chi = 0.0
     for a, n in cleaned:
         e_alt = n * p
-        e_not = n * (1.0 - p)
+        e_not = n * q_prop
         chi += (a - e_alt) ** 2 / e_alt + ((n - a) - e_not) ** 2 / e_not
     return {
         "test": "chi_square_homogeneity",

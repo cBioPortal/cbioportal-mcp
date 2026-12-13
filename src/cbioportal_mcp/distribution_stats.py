@@ -16,6 +16,7 @@ cut-offs) here, from the actual values, so a model never has to estimate one.
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 
 MAX_BINS = 100
@@ -87,7 +88,11 @@ def _auto_bin_count(xs: Sequence[float]) -> int:
     iqr = quantile(xs, 0.75) - quantile(xs, 0.25)
     if iqr > 0:
         width = 2.0 * iqr / n ** (1.0 / 3.0)
-        count = math.ceil((hi - lo) / width)
+        span = hi - lo
+        if not math.isfinite(span) or width <= 0.0 or span >= DEFAULT_MAX_BINS * width:
+            count = DEFAULT_MAX_BINS
+        else:
+            count = math.ceil(span / width)
     else:
         count = math.ceil(math.log2(n)) + 1
     return max(DEFAULT_MIN_BINS, min(DEFAULT_MAX_BINS, count))
@@ -115,7 +120,8 @@ def histogram(
     else:
         lo, hi = xs[0], xs[-1]
         if hi == lo:
-            lo, hi = lo - 0.5, hi + 0.5
+            pad = max(0.5, abs(lo) * 1e-6)
+            lo, hi = lo - pad, hi + pad
     if bins is None:
         inside = [x for x in xs if lo <= x <= hi]
         bins = _auto_bin_count(inside) if inside else DEFAULT_MIN_BINS
@@ -123,14 +129,14 @@ def histogram(
     if not 1 <= bins <= MAX_BINS:
         raise ValueError(f"bins must be between 1 and {MAX_BINS}")
     width = (hi - lo) / bins
-    edges = [lo + i * width for i in range(bins)] + [hi]
+    edges = [lo + (hi - lo) * i / bins for i in range(bins)] + [hi]
     counts = [0] * bins
     outside = 0
     for x in xs:
         if x < lo or x > hi:
             outside += 1
             continue
-        i = bins - 1 if x == hi else min(bins - 1, int((x - lo) / width))
+        i = bins - 1 if x == hi else min(bins - 1, max(0, bisect_right(edges, x) - 1))
         counts[i] += 1
     return {
         "edges": edges,
@@ -153,7 +159,16 @@ def quantile_split(values: Mapping[str, float], split: str) -> dict:
     """
     if split not in SPLITS:
         raise ValueError(f"split must be one of {', '.join(SPLITS)}; got {split!r}")
-    clean = {k: float(v) for k, v in values.items() if v is not None and math.isfinite(float(v))}
+    clean: dict[str, float] = {}
+    for k, v in values.items():
+        if v is None:
+            continue
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(f):
+            clean[k] = f
     if len(clean) < 4:
         raise ValueError("A quantile split needs at least four values.")
     xs = sorted(clean.values())

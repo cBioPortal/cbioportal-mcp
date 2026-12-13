@@ -30,7 +30,7 @@
   `ui.oncoprint_app_config()`, the Vite widget `frontend/oncoprint/` → built
   `resources/widgets/oncoprint.html`, and `tests/test_oncoprint.py`. Custom inline SVG (no
   `oncoprintjs`), full fidelity (matrix + clinical tracks + panel-coverage gray cells via
-  `mutation_panel_gene_coverage` ∪ `mutation_wes_coverage`). Sample columns capped at 200 (altered
+  `mutation_panel_gene_coverage` ∪ `mutation_wes_coverage`). Sample columns capped at 500 (altered
   first); per-gene `%` computed over the full profiled set. Note: per-gene coverage uses
   MUTATION_EXTENDED profiling; CNA/SV-only panels remain a TODO.
 - **Phase 3 — DONE (2026-06-13).** `mutation_diagram(study_id, gene)` tool +
@@ -70,8 +70,8 @@
 > `__init__`, which strips the removed kwarg from `FastMCP(...)` before `mcp_clickhouse` is imported.
 > Safe because the server only uses mcp_clickhouse's plain query helpers
 > (`execute_query`/`run_select_query`), which never touch its FastMCP instance. The DB-free tests
-> exercise this real import path (no stub). Note: `server.py` uses `importlib.resources.abc`, so
-> **Python ≥3.11 is required** (the repo `.venv` was 3.10; use 3.11+/3.12).
+> exercise this real import path (no stub). Python ≥3.10 is supported (`server.py` and `ui.py` fall
+> back to `importlib.abc.Traversable` on 3.10).
 
 ### Key finding — FastMCP ships native MCP Apps support
 
@@ -108,7 +108,7 @@ Kaplan–Meier curves, mutation lollipop plots) into the MCP surface.
 
 - **Query tools:** `clickhouse_run_select_query`, `clickhouse_list_tables`, `clickhouse_list_table_columns`
 - **Discovery tools:** `list_studies`, `search_oncotree`, `get_study_guide`, `list_study_guides`, `list_guides`, `read_guide`
-- **Resources:** 8 `cbioportal://` guides (mutation-frequency, clinical-data, sample-filtering, expression, statistical-tests, treatment, FAQ, pitfalls)
+- **Resources:** 12 `cbioportal://` guides (mutation-frequency, clinical-data, sample-filtering, expression, statistical-tests, treatment, study-resolution, gene-resolution, external-resources, OQL, FAQ, pitfalls)
 - **Clean Python helper:** `run_select_query()` returns `list[dict]` — UI tools reuse this directly
 - **Packaging hook:** `pyproject.toml` already force-includes `src/cbioportal_mcp/resources` into the wheel (line ~44) — reuse for built widget assets
 - **Safety patterns already present:** SELECT-only DB user, `MAX_LIST_LIMIT` payload clamping, input validators (`_validate_study_id`, `_validate_table_name`, etc.)
@@ -121,8 +121,8 @@ Kaplan–Meier curves, mutation lollipop plots) into the MCP surface.
 - `clinical_data_derived` — `sample_unique_id`, `attribute_name`, `attribute_value`
   (e.g. `OS_MONTHS`, `OS_STATUS`, `SUBTYPE`, `ER_STATUS`)
 - `cancer_study` — `cancer_study_identifier`, `name`, `description`, `type_of_cancer_id`
-- Materialized views: `gene_mutation_frequency_by_cancer_type`, `top_mutated_genes_in_cohort`,
-  `gene_pair_coexpression`, coverage views
+- Parameterized & coverage views: `gene_mutation_frequency_by_cancer_type`, `top_mutated_genes_in_cohort`,
+  `gene_pair_coexpression`, `gene_alteration_counts_per_study`, coverage views
 
 ## How a UI app works in this server
 
@@ -204,9 +204,3 @@ Each app is **three pieces**, mirroring existing patterns:
    `AppConfig` CSP `connect_domains=[GENOME_NEXUS_ORIGIN]` (FastMCP emits it on `_meta["ui"].csp`). This
    is the only widget that touches the network; all others stay fully self-contained. On fetch failure
    the widget degrades to a domain-less backbone scaled to the highest observed mutation position.
-
-## Next steps (when we return)
-
-1. Lock decision #1 (target host).
-2. Turn **Phase 1 (Foundation + Kaplan–Meier)** into a concrete implementation plan.
-3. Confirm decisions #2–#3 against the live schema before writing the survival tool.

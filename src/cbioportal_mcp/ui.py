@@ -15,9 +15,15 @@ consistently, so each UI tool wires its ``_meta`` the same way.
 
 from __future__ import annotations
 
+import html
 import logging
+from functools import lru_cache
 from importlib import resources as importlib_resources
-from importlib.resources.abc import Traversable
+
+try:
+    from importlib.resources.abc import Traversable
+except ImportError:  # Python 3.10: importlib.resources.abc was added in 3.11
+    from importlib.abc import Traversable
 from pathlib import Path
 
 from fastmcp.apps import AppConfig
@@ -56,15 +62,21 @@ def _widgets_path() -> Traversable:
         return Path(__file__).parent / "resources" / "widgets"
 
 
+@lru_cache(maxsize=16)
+def _load_widget_cached(filename: str) -> str:
+    return (_widgets_path() / filename).read_text(encoding="utf-8")
+
+
 def load_widget(filename: str) -> str:
     """Load a self-contained widget HTML bundle from resources/widgets/."""
     try:
-        return (_widgets_path() / filename).read_text(encoding="utf-8")
+        return _load_widget_cached(filename)
     except FileNotFoundError:
         logger.error("Widget asset not found: %s", filename)
+        safe_name = html.escape(filename)
         return (
             "<!doctype html><html><head><meta charset='utf-8'></head>"
-            f"<body><p>Widget asset not found: {filename}</p></body></html>"
+            f"<body><p>Widget asset not found: {safe_name}</p></body></html>"
         )
     except Exception as e:  # pragma: no cover - defensive
         logger.error("Error loading widget %s: %s", filename, e)
@@ -74,17 +86,35 @@ def load_widget(filename: str) -> str:
         )
 
 
-def app_config(resource_uri: str, connect_domains: list[str] | None = None) -> AppConfig:
-    """AppConfig for a ui:// widget tool.
+def tool_app_config(resource_uri: str) -> AppConfig:
+    """AppConfig for a ``@mcp.tool`` linked to a ``ui://`` widget resource.
 
-    Every widget uses the same host<->iframe postMessage bridge and
-    ``visibility=["model"]`` (the model invokes the entry-point tool; the host
-    renders the linked ui:// widget). ``connect_domains`` is only for a widget
-    that reaches the network: currently just the lollipop, which fetches the
-    gene's canonical-transcript protein length + Pfam domains live from Genome
-    Nexus, so ``GENOME_NEXUS_ORIGIN`` must be in the iframe CSP ``connect-src``
-    allowlist. Every other widget is fully self-contained (no CSP needed).
+    Per the MCP Apps spec (``McpUiToolMeta``), tool metadata carries only
+    ``resourceUri`` and ``visibility``; iframe CSP and ``prefersBorder`` live
+    on the ``ui://`` resource itself (see :func:`resource_app_config`).
     """
+    return AppConfig(
+        resource_uri=resource_uri,
+        visibility=["model"],
+    )
+
+
+def resource_app_config(connect_domains: list[str] | None = None) -> AppConfig:
+    """AppConfig for a ``@mcp.resource("ui://...")`` widget definition.
+
+    ``connect_domains`` is only for widgets that talk to the network: currently
+    just the lollipop widget, which fetches canonical-transcript protein length
+    and Pfam domains live from Genome Nexus, so ``GENOME_NEXUS_ORIGIN`` must be
+    declared on the resource's iframe CSP ``connectDomains`` allowlist.
+    """
+    return AppConfig(
+        prefers_border=True,
+        csp=ResourceCSP(connect_domains=connect_domains) if connect_domains else None,
+    )
+
+
+def app_config(resource_uri: str, connect_domains: list[str] | None = None) -> AppConfig:
+    """Combined AppConfig helper (prefer ``tool_app_config`` / ``resource_app_config``)."""
     return AppConfig(
         resource_uri=resource_uri,
         visibility=["model"],

@@ -69,11 +69,12 @@ clickhouse-data/
 # Logs
 *.log
 
-# Frontend widget build (Node/Vite). The built survival.html is committed under
-# src/cbioportal_mcp/resources/widgets/; only the Node sources here are ignored.
+# Frontend widget builds (Node/Vite). Widget sources under frontend/ and the
+# built bundles under src/cbioportal_mcp/resources/widgets/ are tracked; only
+# Node dependencies and intermediate dist folders are ignored.
 frontend/*/node_modules/
 frontend/*/dist/
-frontend/
 
 # Local configuration
-.env.localsql/clone_db.sql
+.env.local
+sql/clone_db.sql

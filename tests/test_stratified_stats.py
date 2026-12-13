@@ -285,3 +285,41 @@ def test_quantile_split_validation():
         ds.quantile_split({"a": 1, "b": 2, "c": 3, "d": 4}, "deciles")
     with pytest.raises(ValueError, match="at least four"):
         ds.quantile_split({"a": 1, "b": 2}, "median")
+
+
+def test_stratified_log2_or_ignores_uninformative_strata_in_haldane_fallback():
+    # 1 strongly mutually exclusive stratum + 30 pan-cancer (0, 0, 0, N) strata:
+    # uninformative strata must not bias or flip the sign of log2_mh_odds_ratio.
+    tables = [(0, 50, 50, 100)] + [(0, 0, 0, 200)] * 30
+    res = stratified_association_test(tables)
+    assert res["mh_odds_ratio"] == 0.0
+    assert res["log2_mh_odds_ratio"] < -5.0
+    # When no stratum is informative, log2_mh_odds_ratio is 0.0.
+    empty = stratified_association_test([(0, 0, 0, 10), (0, 5, 0, 5)])
+    assert empty["n_informative_strata"] == 0
+    assert empty["log2_mh_odds_ratio"] == 0.0
+
+
+def test_stratified_logrank_deduplicates_order():
+    strata = {"s1": {"a": [(1.0, 1), (2.0, 1)], "b": [(3.0, 1), (4.0, 1)]}}
+    clean = stratified_logrank_test(strata, order=["a", "b"])
+    duped = stratified_logrank_test(strata, order=["a", "a", "b"])
+    assert duped["df"] == clean["df"] == 1
+    assert duped["chi_square"] == pytest.approx(clean["chi_square"])
+    assert duped["p_value"] == pytest.approx(clean["p_value"])
+
+
+def test_histogram_edges_match_bin_assignment_and_quantile_split_skips_strings():
+    # Boundary values on VAF [0, 1] must land in the bin matching reported edges.
+    for bins, val in [(50, 0.58), (20, 0.85)]:
+        h = ds.histogram([val], bins=bins, value_range=(0.0, 1.0))
+        idx = h["counts"].index(1)
+        assert h["edges"][idx] <= val < h["edges"][idx + 1]
+    # Extreme ranges & large constant values do not overflow or divide by zero.
+    h_big = ds.histogram([0.0, 0.0, 0.0, 1e-10, 1e308])
+    assert h_big["n_binned"] == 5
+    h_const = ds.histogram([1e17, 1e17])
+    assert h_const["n_binned"] == 2 and h_const["bin_width"] > 0.0
+    # quantile_split skips non-numeric entries like describe/histogram.
+    q = ds.quantile_split({"a": 1, "b": 2, "c": 3, "d": 4, "e": "NA"}, "median")
+    assert sum(len(g["ids"]) for g in q["groups"]) == 4

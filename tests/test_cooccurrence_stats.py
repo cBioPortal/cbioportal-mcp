@@ -107,3 +107,14 @@ def test_bh_preserves_input_order_and_monotonicity():
 def test_bh_clamped_to_one():
     q = benjamini_hochberg([0.8, 0.9, 0.95])
     assert all(v <= 1.0 for v in q)
+
+
+def test_log2_odds_ratio_and_bh_reject_invalid_inputs():
+    with pytest.raises(ValueError):
+        log2_odds_ratio(-1, 2, 3, 4)
+    with pytest.raises(ValueError):
+        benjamini_hochberg([0.01, math.nan, 0.05])
+    with pytest.raises(ValueError):
+        benjamini_hochberg([-0.1, 0.5])
+    with pytest.raises(ValueError):
+        benjamini_hochberg([0.5, 1.2])

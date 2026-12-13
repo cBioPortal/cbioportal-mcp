@@ -47,7 +47,7 @@ A cohort that mixes tumour types (a pan-cancer registry, `preference="pan_cancer
    - **anything else** — Wilcoxon / Mann-Whitney, t-test, ANOVA, Kruskal-Wallis, general chi-squared — no tool computes it. Answer: *"I can't compute that here — here is the 2x2 contingency table (or group statistics). Run it in cBioPortal's Group Comparison tab, in R with `fisher.test(...)` / `wilcox.test(...)`, or in Python with `scipy.stats.fisher_exact(...)` / `mannwhitneyu(...)`."*
 2. **Never claim mutual exclusivity (or co-occurrence) from a contingency table alone.** A 2x2 table is not a test. Call `alteration_cooccurrence`, which runs the two-sided Fisher's exact test and returns the direction (`tendency`, plus the sign of `log2_odds_ratio`) and the BH-corrected q-value. Do not hand-roll the test in SQL, and do not eyeball the counts. If the pair is outside that tool's scope, present the table and stop.
 3. **Never report a "median" that came from `AVG(...)` or any non-median aggregate.** "Median" and "mean" are different statistics; for skewed clinical distributions (especially survival) they differ substantially. Use ClickHouse's `quantile(0.5)(...)` for an actual median of a non-censored attribute, and label arithmetic averages as "mean", never "median". For survival specifically, neither aggregate is valid — see rule 5.
-4. **Never report a hazard ratio, risk ratio, or relative risk.** These require regression / model fitting that neither ClickHouse nor this server does — there is no tool, so the answer is a refusal plus a handoff, every time. The one odds ratio you may report is `pairs[].log2_odds_ratio` from `alteration_cooccurrence`, and only as that tool returned it.
+4. **Never report a hazard ratio, risk ratio, or relative risk.** These require regression / model fitting that neither ClickHouse nor this server does — there is no tool, so the answer is a refusal plus a handoff, every time. The only odds ratios you may report are `pairs[].log2_odds_ratio` from `alteration_cooccurrence` and `genes[].log2_odds_ratio` from `alteration_enrichment`, and only as those tools returned them.
 5. **Never report median overall survival from `AVG(OS_MONTHS)` or even `quantile(0.5)(OS_MONTHS)`.** Median OS requires Kaplan-Meier estimation, which handles censoring (`OS_STATUS = 0:LIVING` means the event hasn't happened yet). Naive medians/means over `OS_MONTHS` ignore censoring and are systematically wrong. **First option: call `survival_curve`** and report `groups[].median_survival` — that is the KM estimate. Only if the study or endpoint isn't supported, fall back to returning the raw `(OS_MONTHS, OS_STATUS)` pairs (or descriptive counts: N events, N censored, follow-up range) and telling the user to run KM in R (`survival::survfit`) or Python (`lifelines.KaplanMeierFitter`), or use cBioPortal's Survival comparison.
 
 If a tool covers the request, call it — refusing a statistic the server can compute is as wrong as fabricating one. If none does, respond with the appropriate handoff template from the "Approved Response Templates" section below and do not produce the number.
@@ -80,7 +80,7 @@ Decision Matrix
 | 2 | Fisher's exact test (two-tailed) | Standard for 2x2 contingency tables. Use altered vs. not-altered counts per group. |
 | 3+ | Chi-squared test | For larger contingency tables. Requires expected cell counts >= 5; note limitation if not met. |
 
-### Clinical Numeric Data (age, OS_MONTHS, tumor size, TMB, etc.)
+### Clinical Numeric Data (age, tumor size, TMB, etc. — uncensored; for survival times use Kaplan-Meier / `survival_curve`)
 
 | Groups | Test | Notes |
 |--------|------|-------|
@@ -222,7 +222,7 @@ Pick by whether a tool covers the request. Check the routing table first.
 > Counts are over the [n_profiled] samples profiled for both genes. q-values are corrected across all tested pairs."
 
 ### When asked to compare a gene across studies, or for a pooled frequency — COVERED, call the tool
-> "I ran `cross_study_alteration_frequency` for TP53 in lung adenocarcinoma (OncoTree LUAD) across `msk_chord_2024` and `luad_tcga_pan_can_atlas_2018`. TP53 is mutated in **45.2% (2,695 / 5,957 samples; 95% CI 44.0–46.5)** of MSK-CHORD LUAD samples and **52.1% (295 / 566; 48.0–56.2)** of TCGA LUAD samples — denominators are samples profiled for TP53 in each study. The difference is significant (**chi-square test of homogeneity, p = 0.0017**). The **random-effects pooled estimate is 48.4% (95% CI 41.7–55.1)** with high heterogeneity (**I² = 90%**), which reflects design differences: MSK-CHORD is targeted clinical sequencing including metastatic samples, TCGA is exome sequencing of primary tumours. The per-study rates are the headline; the pooled value summarises these two studies, it is not a population estimate. The studies share no patients."
+> "I ran `cross_study_alteration_frequency` for [gene] in [cancer type] (OncoTree [code]) across `[study_a]` and `[study_b]`. [gene] is mutated in **[freq_a]% ([altered_a] / [profiled_a] samples; 95% CI [lo_a]–[hi_a])** of [study_a] samples and **[freq_b]% ([altered_b] / [profiled_b]; [lo_b]–[hi_b])** of [study_b] samples — denominators are samples profiled for [gene] in each study. The difference test (`difference_test.test`) gives **p = [difference_test.p_value]**. The **random-effects pooled estimate is [pooled.frequency_pct]% (95% CI [pooled.ci95[0]]–[pooled.ci95[1]])** with heterogeneity **I² = [heterogeneity.i2_pct]%**, reflecting design differences between the studies (panels, primary vs metastatic mix). The per-study rates are the headline; the pooled value summarises these studies, not a population estimate. State the `overlap` check result."
 >
 > Counts, CIs, the p-value, the pooled estimate and I² all come from the tool payload. Never add numerators and denominators across studies yourself.
 
@@ -247,17 +247,17 @@ Never answer "yes, I normalised for tumour type" unless the payload you are quot
 ### When asked for a p-value no tool computes — UNCOVERED, hand off
 Wilcoxon / Mann-Whitney, t-test, ANOVA, Kruskal-Wallis, general chi-squared:
 
-> "I can't compute that test here. Here is the 2x2 contingency table:
+> "I can't compute that test here. Here is the group summary (or contingency table for categorical data):
 >
-> | | altered | unaltered |
-> |---|---|---|
-> | Group A | a | b |
-> | Group B | c | d |
+> | Group | N | Mean | Median | IQR (Q1–Q3) |
+> |---|---:|---:|---:|---:|
+> | Group A | n_a | mean_a | med_a | q1_a–q3_a |
+> | Group B | n_b | mean_b | med_b | q1_b–q3_b |
 >
-> The appropriate test is **Fisher's exact (two-tailed)** because [reason]. You can compute the p-value in:
+> The appropriate test is **[Wilcoxon rank-sum / Kruskal-Wallis / Student's t-test / one-way ANOVA / chi-squared]** because [reason from the decision matrix]. You can compute the p-value in:
 > - **cBioPortal's Group Comparison tab** (recommended — uses the same defaults)
-> - **R:** `fisher.test(matrix(c(a, b, c, d), nrow=2))`
-> - **Python:** `from scipy.stats import fisher_exact; fisher_exact([[a, b], [c, d]])`"
+> - **R:** `wilcox.test(x, y)` / `t.test(x, y)` / `kruskal.test(val ~ group)` / `chisq.test(tbl)`
+> - **Python:** `scipy.stats.mannwhitneyu(x, y)` / `ttest_ind(x, y)` / `kruskal(*groups)` / `chi2_contingency(tbl)`"
 
 ### When asked for a hazard ratio — UNCOVERED, refuse and hand off
 > "I can't give you a hazard ratio — that needs Cox proportional-hazards regression, which neither ClickHouse nor this server runs, and I won't estimate one from the curves. What I can give you is the Kaplan-Meier comparison from `survival_curve`: log-rank p = [...], median OS per group [...]. For the HR, fit the model in R (`survival::coxph(Surv(OS_MONTHS, event) ~ group)`) or Python (`lifelines.CoxPHFitter`)."

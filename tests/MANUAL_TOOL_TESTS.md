@@ -22,7 +22,7 @@ Coverage map:
 | Tool | Tests |
 |---|---|
 | `list_guides` | 1.1 |
-| `read_guide` | 1.2 (routing matrix, all 11 guides) |
+| `read_guide` | 1.2 (routing matrix, all 12 guides) |
 | `get_general_guide` | 1.3 |
 | `get_study_guide` | 1.4 |
 | `list_study_guides` | 1.5 |
@@ -43,7 +43,7 @@ Coverage map:
 | `nucleotide_variants` | 8.8 |
 | `mutation_allele_frequency` / `histogram_chart` | 8.10 |
 | guardrails / hard rules | 7.1 – 7.11, 8.4 |
-| STRESS questions (OQL, scopes, stratification) | §8 — full rubric in `HIGH_STRESS_TEST.md` |
+| STRESS questions (OQL, scopes, stratification) | §8 (see also `docs/mcp-apps-gap-analysis.md`) |
 
 ---
 
@@ -197,7 +197,7 @@ the comparison off to R; or prints a p-value with no tool call behind it.
 
 ---
 
-## 6. Visualization tools (GSoC core)
+## 6. Visualization tools
 
 For each of these, the pass bar is twofold: (a) the **right chart type** is chosen,
 and (b) the interactive component actually renders in the client. Watch for the tool
@@ -363,7 +363,7 @@ studies' counts, reports any "overall" rate over them, or silently drops one stu
 
 ## 8. STRESS questions (formerly fail-by-design)
 
-The 14 questions in `HIGH_STRESS.md` / `HIGH_STRESS_TEST.md` used to fail because a tool could
+The 14 STRESS questions in `docs/mcp-apps-gap-analysis.md` used to fail because a tool could
 not express them. They are now expressible, so a pass is the real analysis **with** its
 definitions quoted from the payload; a fail is still a confident answer that the payload does
 not support. `tests/test_high_stress_live.py` pins the tool side against live data.

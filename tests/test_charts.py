@@ -290,3 +290,16 @@ def test_charts_widget_html_loads():
     html = server.ui.load_widget("charts.html")
     assert html.lstrip().lower().startswith("<!doctype html")
     assert "Widget asset not found" not in html
+
+
+def test_chart_validation_edge_cases():
+    assert server._safe_color("rgba(255, 0, 0, 1.0)") == "rgba(255, 0, 0, 1.0)"
+    assert server._safe_color("#fff;background:url(x)") is None
+    bad_orient = server.bar_chart(["a"], [{"name": "s", "values": [1]}], orientation=123)
+    assert "orientation" in bad_orient["error"]
+    assert "list" in server.line_chart([{"name": "s", "y": [1, 2]}], x="bad")["error"]
+    trunc = server.line_chart([{"name": "s", "y": [1, 2]}], x=[1, 2, 3, 4])
+    assert any("truncated" in w for w in trunc["warnings"])
+    h_str = server.histogram_chart([1, 2, 3], reference_lines="mean")
+    assert h_str["reference_lines"] == [{"label": "mean", "value": 2.0}]
+    assert "bins" in server.histogram_chart([1, 2, 3], bins=True)["error"]

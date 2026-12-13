@@ -223,3 +223,13 @@ def test_homogeneity_degenerate_all_zero_or_all_altered():
 def test_homogeneity_requires_two_studies():
     with pytest.raises(ValueError):
         homogeneity_test([(3, 10)])
+
+
+def test_heterogeneity_rejects_non_finite_q_and_dl_handles_dominant_study():
+    with pytest.raises(ValueError):
+        heterogeneity(math.nan, 1)
+    with pytest.raises(ValueError):
+        heterogeneity(math.inf, 1)
+    # Huge vs tiny study should not lose precision in DerSimonian-Laird C.
+    res = pooled_proportion([(50_000_000, 100_000_000), (1, 10)])
+    assert math.isfinite(res["tau2"]) and res["tau2"] >= 0.0

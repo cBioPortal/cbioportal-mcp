@@ -317,7 +317,7 @@ time of sequencing, with treatment bars and sample marks.
 
 | Document | Instrument | Question it answers |
 |---|---|---|
-| [`tests/MANUAL_TOOL_TESTS.md`](../tests/MANUAL_TOOL_TESTS.md) | Coverage / regression suite | Does each of the 17 tools fire with correct behaviour? |
+| [`tests/MANUAL_TOOL_TESTS.md`](../tests/MANUAL_TOOL_TESTS.md) | Coverage / regression suite | Does each of the 22 tools fire with correct behaviour? |
 | This document | Gap analysis on real demand | What do researchers ask, and how far do the apps get? |
 
 Both are single-arm. A **comparative** evaluation is the natural next step, and the test set
@@ -351,8 +351,8 @@ interpretation quality.
 ## Status after the STRESS fixes (2026-09-13)
 
 The 14 STRESS questions above were re-run against the live clone before and after a round of
-changes (`HIGH_STRESS_TEST_RESULTS.md` has the graded evidence; `tests/test_high_stress_live.py`
-pins it). The coverage table now reads:
+changes (`tests/test_high_stress_live.py` pins the live tool checks and `tests/MANUAL_TOOL_TESTS.md`
+§8 holds the manual regression rubric). The coverage table now reads:
 
 | Capability | survival | oncoprint | lollipop | co-occur | charts |
 |---|:--:|:--:|:--:|:--:|:--:|

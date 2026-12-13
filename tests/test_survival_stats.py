@@ -380,7 +380,7 @@ def test_downsample_is_monotone_in_time_and_survival():
     survivals = [p["survival"] for p in out]
     assert times == sorted(times)
     assert len(set(times)) == len(times)
-    assert all(b <= a for a, b in zip(survivals, survivals[1:]))
+    assert all(b <= a for a, b in zip(survivals, survivals[1:], strict=False))
 
 
 def test_downsample_tracks_the_full_curve_closely():
@@ -398,7 +398,7 @@ def test_downsample_tracks_the_full_curve_closely():
         while i + 1 < len(out) and out[i + 1]["time"] <= p["time"]:
             i += 1
         worst = max(worst, abs(out[i]["survival"] - p["survival"]))
-    bin_drops = [a["survival"] - b["survival"] for a, b in zip(out, out[1:])]
+    bin_drops = [a["survival"] - b["survival"] for a, b in zip(out, out[1:], strict=False)]
     assert worst <= max(bin_drops) + 1e-12
     # And on this curve no single bin swallows a large part of the fall.
     assert max(bin_drops) < 0.05
@@ -413,3 +413,41 @@ def test_downsample_handles_a_cap_larger_than_the_curve():
 def test_downsample_degenerate_caps_return_the_curve(cap):
     curve = _big_curve(50)["curve"]
     assert downsample_curve(curve, cap) == curve
+
+
+def test_kaplan_meier_exact_half_median_not_missed_by_float_drift():
+    # n=24 with 12 events at t=1..12 has exact S(12) = 12/24 = 0.5.
+    obs = [(float(i), 1) for i in range(1, 13)] + [(20.0, 0)] * 12
+    km = kaplan_meier(obs)
+    assert km["median_survival"] == 12.0
+
+
+def test_kaplan_meier_filters_infinite_times_and_folds_t0_censoring():
+    km = kaplan_meier([(0.0, 0), (5.0, 1), (math.inf, 0)])
+    assert km["n_patients"] == 2
+    assert km["max_time"] == 5.0
+    times = [p["time"] for p in km["curve"]]
+    assert times == [0.0, 5.0]
+    assert km["curve"][0]["censored"] == 1
+
+
+def test_rank_deficient_and_large_asymmetric_logrank_uses_true_rank_df():
+    # A 3rd group censored before the first event contributes no events or variance:
+    # the 3-group test must agree with the 2-group test with df = 1 (not df = 2).
+    g_a = [(10.0 + (i % 5), 1 if i % 3 == 0 else 0) for i in range(2000)]
+    g_b = [(10.0 + (i % 7), 1 if i % 4 == 0 else 0) for i in range(2000)]
+    g_c = [(0.5, 0)] * 10
+    two = logrank_test({"a": g_a, "b": g_b})
+    three = logrank_test({"a": g_a, "b": g_b, "c": g_c})
+    assert three["df"] == 1
+    assert three["chi_square"] == pytest.approx(two["chi_square"], rel=1e-9)
+    assert three["p_value"] == pytest.approx(two["p_value"], rel=1e-9)
+
+
+def test_chi_square_sf_handles_inf_nan_and_large_df():
+    assert chi_square_sf(math.inf, 1) == 0.0
+    with pytest.raises(ValueError):
+        chi_square_sf(math.nan, 1)
+    # Large df=5000 should remain accurate without premature series truncation.
+    p = chi_square_sf(5000.0, 5000)
+    assert 0.49 < p < 0.51

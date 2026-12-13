@@ -497,7 +497,7 @@ def test_counts_sql_uses_exact_guarded_distincts(monkeypatch):
         in sql
     )
     assert "COUNT(DISTINCT" not in sql and "uniq(" not in sql
-    assert "mutation_status != 'UNCALLED'" in sql and "off_panel = 0" in sql
+    assert "lower(coalesce(mutation_status, '')) != 'uncalled'" in sql and "off_panel = 0" in sql
     assert "FROM mutation_wes_coverage" in sql and "FROM mutation_panel_gene_coverage" in sql
 
 
@@ -561,3 +561,45 @@ async def test_forest_resource_is_registered():
     by_uri = {str(r.uri): r for r in resources}
     assert ui.FOREST_UI_URI in by_uri
     assert by_uri[ui.FOREST_UI_URI].mime_type == "text/html;profile=mcp-app"
+
+
+def test_oncotree_resolves_legacy_codes_and_comma_names():
+    req, expanded, _ = server._resolve_cancer_type_codes("GBM", include_subtypes=False)
+    assert req == ["GB"] and "GBM" in expanded
+    req_gb, expanded_gb, _ = server._resolve_cancer_type_codes("GB", include_subtypes=False)
+    assert req_gb == ["GB"] and "GBM" in expanded_gb
+    req_comma, _, _ = server._resolve_cancer_type_codes(
+        "Glioblastoma, IDH-Wildtype", include_subtypes=False
+    )
+    assert len(req_comma) == 1
+
+
+def test_overlap_guard_keeps_disjoint_study_c_when_b_is_dropped(monkeypatch):
+    # A (1000) overlaps B (800), B overlaps C (500), A and C are disjoint.
+    # Dropping B for A must NOT also drop C.
+    studies = [_study("a"), _study("b"), _study("c")]
+    attrs = [_attrs("a"), _attrs("b"), _attrs("c")]
+    counts = [
+        _counts("a", 1000, 1000, 300),
+        _counts("b", 800, 800, 240),
+        _counts("c", 500, 500, 150),
+    ]
+    overlap = [
+        {"grain": "patient", "studies": ["a", "b"], "shared_ids": 100},
+        {"grain": "patient", "studies": ["b", "c"], "shared_ids": 200},
+    ]
+    fake = _fake_db(studies=studies, attrs=attrs, counts=counts, overlap=overlap)
+    p, _ = _run(monkeypatch, studies=["a", "b", "c"], fake=fake)
+    by_id = {r["study_id"]: r for r in p["studies"]}
+    assert by_id["a"]["status"] == "included"
+    assert by_id["b"]["status"] == "overlap"
+    assert by_id["c"]["status"] == "included"
+    assert p["pooled"]["k"] == 2
+    assert p["pool"] is True
+
+
+def test_pool_false_emits_pool_flag_in_payload(monkeypatch):
+    p, _ = _run(monkeypatch, studies=[TCGA, CHORD], cancer_type="LUAD", pool=False)
+    assert p["pool"] is False
+    assert p["pooled"] is None
+    assert p["heterogeneity"] is not None

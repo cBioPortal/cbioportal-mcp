@@ -347,21 +347,31 @@ def _clickhouse_like_sqlite():
     """sqlite3 with the ClickHouse functions the compiler emits."""
 
     def extract(s, pattern):
-        m = re.search(pattern, s or "")
+        if s is None:
+            return None
+        m = re.search(pattern, s)
         if not m:
             return ""
         return m.group(1) if m.groups() else m.group(0)
 
     def to_int_or_zero(s):
+        if s is None:
+            return None
         return int(s) if isinstance(s, str) and s.isdigit() else 0
 
     conn = sqlite3.connect(":memory:")
     conn.create_function("extract", 2, extract)
     conn.create_function("toInt64OrZero", 1, to_int_or_zero)
-    conn.create_function("match", 2, lambda s, p: 1 if re.search(p, s or "") else 0)
-    conn.create_function("replaceRegexpOne", 3, lambda s, p, r: re.sub(p, r, s or "", count=1))
-    conn.create_function("trimBoth", 1, lambda s: (s or "").strip())
-    conn.create_function("greatest", 2, max)
+    conn.create_function(
+        "match", 2, lambda s, p: None if s is None else (1 if re.search(p, s) else 0)
+    )
+    conn.create_function(
+        "replaceRegexpOne",
+        3,
+        lambda s, p, r: None if s is None else re.sub(p, r, s, count=1),
+    )
+    conn.create_function("trimBoth", 1, lambda s: None if s is None else s.strip())
+    conn.create_function("greatest", 2, lambda a, b: None if a is None or b is None else max(a, b))
     conn.execute(
         "CREATE TABLE ev (id INTEGER, hugo_gene_symbol TEXT, variant_type TEXT, "
         "mutation_variant TEXT, mutation_type TEXT, mutation_status TEXT, "
@@ -393,10 +403,14 @@ def _random_rows(n=600, seed=7):
                     "id": i,
                     "hugo_gene_symbol": gene,
                     "variant_type": "mutation",
-                    "mutation_variant": rng.choice(_CHANGES),
-                    "mutation_type": rng.choice(_TYPES),
-                    "mutation_status": rng.choice(["Somatic", "GERMLINE", "UNCALLED", "NA", ""]),
-                    "driver_filter": rng.choice(["", "Putative_Driver", "Putative_Passenger"]),
+                    "mutation_variant": rng.choice([*_CHANGES, None]),
+                    "mutation_type": rng.choice([*_TYPES, None]),
+                    "mutation_status": rng.choice(
+                        ["Somatic", "GERMLINE", "UNCALLED", "NA", "", None]
+                    ),
+                    "driver_filter": rng.choice(
+                        ["", "Putative_Driver", "Putative_Passenger", None]
+                    ),
                     "cna_alteration": None,
                 }
             )
@@ -421,7 +435,7 @@ def _random_rows(n=600, seed=7):
                     "variant_type": "structural_variant",
                     "mutation_variant": "NA",
                     "mutation_type": "",
-                    "mutation_status": "",
+                    "mutation_status": rng.choice(["", "UNCALLED", None]),
                     "driver_filter": "",
                     "cna_alteration": None,
                 }
@@ -478,3 +492,39 @@ def test_sql_literals_are_escaped():
     sql = aq.track_sql_predicate(t)
     assert "hugo_gene_symbol = 'TP53'" in sql
     assert aq._sql_str("O'Brien\\") == "'O''Brien\\\\'"
+    with pytest.raises(ValueError):
+        aq._sql_str("bad\x00value")
+
+
+def test_oql_promoter_case_insensitive_three_letter_and_validation_edges():
+    assert aq.parse_single_track("TERT: MUT = p.Promoter").text == "TERT: MUT = PROMOTER"
+    assert aq.parse_single_track("TP53: MUT = p.arg175his").text == "TP53: MUT = R175H"
+    assert aq.parse_single_track("TP53: p.ARG175HIS").text == "TP53: MUT = R175H"
+    assert aq.parse_single_track("SEPHS1: p.Sec60Arg").text == "SEPHS1: MUT = U60R"
+    # UNCALLED structural variants are excluded by both Python and SQL.
+    fusion = aq.parse_single_track("ALK: FUSION")
+    assert not aq.track_wants_event(
+        fusion,
+        {
+            "hugo_gene_symbol": "ALK",
+            "variant_type": "structural_variant",
+            "mutation_status": "UNCALLED",
+        },
+    )
+    assert aq.track_wants_event(
+        fusion,
+        {"hugo_gene_symbol": "ALK", "variant_type": "structural_variant", "mutation_status": None},
+    )
+    # Invalid / malformed edge inputs rejected cleanly.
+    for bad in [
+        "TP53: MUT = (1-99999999999999999999999)",
+        "TP53: MUT = V99999999999999999999999",
+        "TP53: MUT = (1-40)___",
+        "TP53: MUT = EXP",
+        "TP53: MUT = AMP",
+        "_: MUT",
+    ]:
+        with pytest.raises(ValueError):
+            aq.parse_alteration_query(bad)
+    with pytest.raises(ValueError):
+        aq.parse_track_list([None])

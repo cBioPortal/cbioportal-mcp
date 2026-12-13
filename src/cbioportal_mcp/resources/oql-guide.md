@@ -8,7 +8,7 @@
 |---|---|
 | `TP53` | all alterations: `MUT FUSION AMP HOMDEL` |
 | `TP53: MUT` | mutations (excluding UNCALLED) |
-| `KRAS: AMP` / `CDKN2A: HOMDEL` / `ALK: FUSION` | amplification (GISTIC 2) / deep deletion (-2) / structural variant |
+| `KRAS: AMP` / `CDKN2A: HOMDEL` / `ALK: FUSION` | amplification (GISTIC 2) / deep deletion (-2) / structural variant (excluding UNCALLED) |
 | `TP53: MISSENSE` (or `MUT = MISSENSE`) | a mutation class: MISSENSE, NONSENSE, NONSTART, NONSTOP, FRAMESHIFT, INFRAME, SPLICE, TRUNC, PROMOTER |
 | `BRAF: V600E`, `BRAF: V600`, `p.Val600Glu` | one protein change / any change at codon 600 / three-letter notation |
 | `TP53: MUT = (1-40)` | changes overlapping codons 1-40; `(41-)` from 41 on; `(-40)` up to 40; `(1-40*)` fully contained |

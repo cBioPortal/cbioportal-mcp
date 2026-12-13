@@ -200,7 +200,7 @@ def test_fetch_lollipop_mutations_query_shape(monkeypatch):
     assert "hugo_gene_symbol = 'TP53'" in q
     assert "cancer_study_identifier = 'brca_tcga'" in q
     assert "variant_type = 'mutation'" in q
-    assert "mutation_status != 'UNCALLED'" in q
+    assert "lower(coalesce(mutation_status, '')) != 'uncalled'" in q
     assert "cna_alteration" not in q
     assert "structural_variant" not in q
 
@@ -250,3 +250,25 @@ def test_lollipop_widget_html_loads():
     html = ui.load_widget("lollipop.html")
     assert html.lstrip().lower().startswith("<!doctype html")
     assert "Widget asset not found" not in html
+
+
+async def test_lollipop_resource_declares_genome_nexus_csp():
+    res = await server.mcp.read_resource(ui.LOLLIPOP_UI_URI)
+    mcp_res = res.to_mcp_result(ui.LOLLIPOP_UI_URI)
+    meta = mcp_res.contents[0].meta
+    assert meta is not None
+    assert meta["ui"]["prefersBorder"] is True
+    assert meta["ui"]["csp"]["connectDomains"] == [ui.GENOME_NEXUS_ORIGIN]
+
+
+def test_lollipop_merges_p_prefix_and_rejects_bad_gene(monkeypatch):
+    rows = [_mut_row("s1", "p.V600E"), _mut_row("s2", "V600E")]
+    monkeypatch.setattr(server, "run_select_query", _fake_mutations(rows))
+    out = server._build_lollipop_payload("valid_study", "BRAF")
+    assert len(out["mutations"]) == 1
+    assert out["mutations"][0]["protein_change"] == "V600E"
+    assert out["mutations"][0]["count"] == 2
+    with pytest.raises(ValueError):
+        server._build_lollipop_payload("valid_study", "TP53\n")
+    with pytest.raises(ValueError):
+        server._build_lollipop_payload("valid_study", "../etc")

@@ -396,3 +396,19 @@ def test_all_four_tools_expose_a_cohort_argument():
         params = inspect.signature(tool).parameters
         assert "cohort" in params, f"{tool.__name__} is missing the cohort argument"
         assert params["cohort"].default is None
+
+
+def test_validators_reject_trailing_newlines_and_nul_bytes():
+    for fn, bad in [
+        (server._validate_study_id, "brca_tcga\n"),
+        (server._validate_table_name, "sample\n"),
+        (server._validate_gene_symbol, "TP53\n"),
+        (server._validate_gene_symbol, ".."),
+        (server._validate_attribute_name, "CANCER_TYPE\n"),
+        (server._validate_preference_name, "pan_cancer_tcga\n"),
+        (server._escape_sql_string, "abc\x00def"),
+    ]:
+        with pytest.raises(ValueError):
+            fn(bad)
+    with pytest.raises(ValueError):
+        server._resolve_scope(None, studies=["", " "])
