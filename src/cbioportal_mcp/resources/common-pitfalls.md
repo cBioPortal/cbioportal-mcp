@@ -276,7 +276,7 @@ Both `DRIVER` and `MUT_DRIVER` are correct; pick by the question. Use `MUT_DRIVE
 **Key rules:**
 1. NEVER claim a mutation is an "OncoKB driver" without confirming from driver annotation data
 2. Always check for driver columns before answering driver mutation questions
-3. If driver data is unavailable, say so and suggest the web UI with OQL DRIVER syntax
+3. If driver data is unavailable, say so and suggest the web UI with OQL DRIVER syntax. Empty driver columns describe the database only: the cBioPortal web app annotates every study's mutations with OncoKB when the page loads (the Mutations tab's annotation column, OQL `DRIVER`). Don't tell users the portal's OncoKB annotation will be empty, or that OQL `DRIVER` only works for studies loaded with driver annotations
 4. "Frequently mutated" does NOT mean "oncogenic" or "driver"
 
 ## Data Type Pitfalls
