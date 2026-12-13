@@ -359,6 +359,34 @@ JOIN clinical_data_derived c ON g.sample_unique_id = c.sample_unique_id
 WHERE g.cancer_study_identifier = 'your_study_id';
 ```
 
+### 9b. SAMPLE-LEVEL ATTRIBUTE JOINED ON THE PATIENT ID
+
+Sample-level attributes (`TMB_NONSYNONYMOUS`, `CVR_TMB_SCORE`, `MSI_TYPE`, `MSI_SCORE`, `SAMPLE_TYPE`, `ONCOTREE_CODE`, `FRACTION_GENOME_ALTERED` ...) have one value per sample. Joining one onto a sample list by `patient_unique_id` pairs every sample with the values of all of that patient's samples. A sample then lands in several strata, and counts, means and medians are computed over duplicated rows. In `paired_bladder_2022` (1,659 samples), binning TMB this way puts 1,881 samples into bins.
+
+#### ❌ Wrong
+```sql
+WITH tmb AS (
+    SELECT patient_unique_id, toFloat64OrNull(attribute_value) AS v
+    FROM clinical_data_derived
+    WHERE cancer_study_identifier = 'your_study_id' AND attribute_name = 'TMB_NONSYNONYMOUS'
+)
+SELECT ... FROM my_samples s
+LEFT JOIN tmb t ON s.patient_unique_id = t.patient_unique_id  -- fans out for multi-sample patients
+```
+
+#### ✅ Correct
+```sql
+WITH tmb AS (
+    SELECT sample_unique_id, toFloat64OrNull(attribute_value) AS v
+    FROM clinical_data_derived
+    WHERE cancer_study_identifier = 'your_study_id' AND attribute_name = 'TMB_NONSYNONYMOUS'
+)
+SELECT ... FROM my_samples s
+LEFT JOIN tmb t ON s.sample_unique_id = t.sample_unique_id
+```
+
+Check the attribute's `type` column first: join `'sample'` attributes on `sample_unique_id` and `'patient'` attributes on `patient_unique_id`. To stratify **patients** by a sample-level attribute, first reduce it to one value per patient with a stated rule (e.g. the highest TMB, or the value from the earliest sample) and say which rule you used. Sanity check: the group sizes of a stratified table must add up to the cohort size.
+
 ### 22. LEFT JOIN DOES NOT PRODUCE NULLs IN CLICKHOUSE
 
 Unmatched right-side columns get their type's default value (`''` for String, `0` for numbers), not NULL. `WHERE r.col IS NULL` matches nothing and `CASE WHEN r.col IS NOT NULL` is always true, so every row silently lands in one group. `SETTINGS join_use_nulls=1` is rejected (queries run read-only).

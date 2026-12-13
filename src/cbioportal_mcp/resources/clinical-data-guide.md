@@ -373,6 +373,8 @@ If a large share of patients sits at one boundary, compute age from `DAYS_TO_BIR
 
 `clinical_data_derived` holds both levels. Patient-level attributes (AGE, OS_MONTHS, SEX ...) have an empty `sample_unique_id`; sample-level attributes (SAMPLE_TYPE, CANCER_TYPE ...) have both ids. The `type` column says which ('patient' or 'sample').
 
+Join a sample-level attribute on `sample_unique_id`, never on `patient_unique_id`: for patients with several samples, the patient join gives each sample the values of all its sibling samples and counts it in several strata (`cbioportal://common-pitfalls#9b`).
+
 ```sql
 -- Patient-level value
 SELECT patient_unique_id, attribute_name, attribute_value
