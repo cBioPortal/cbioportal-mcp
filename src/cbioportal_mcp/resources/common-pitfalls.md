@@ -400,6 +400,15 @@ GROUP BY grp;
 
 If you must LEFT JOIN, test the default value instead: `WHERE t.patient_unique_id = ''` (String) or `= 0` (numeric).
 
+#### ❌ Wrong: `count(DISTINCT right.col)` after a LEFT JOIN is one too high
+The `''` default of the unmatched rows counts as one more distinct value. Every count of "patients with X" built this way is off by one, and a study with 0 matches reports 1.
+```sql
+-- Same k LEFT JOIN t as above
+SELECT count(DISTINCT t.patient_unique_id) ...                              -- 188, wrong
+SELECT countDistinctIf(t.patient_unique_id, t.patient_unique_id != '') ...  -- 187
+```
+Use `countDistinctIf(col, col != '')` (or `col != 0` for numbers), or count with `IN` as in the correct query above.
+
 ## Performance Pitfalls
 
 ### 10. INEFFICIENT QUERIES
