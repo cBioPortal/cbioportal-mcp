@@ -356,7 +356,7 @@ For accurate gene mutation frequency calculations, you must use gene-specific pr
 
 ## Key Tables & Relationships
 
-**genomic_event_derived** (altered samples, one row per event) and **sample_to_gene_panel_derived** (profiled samples per panel) joined through `sample_unique_id`; **gene_panel_to_gene_derived** lists each panel's genes.
+**genomic_event_derived** (altered samples, one row per event) and **sample_to_gene_panel_derived** (one row per sample and molecular profile) joined through `sample_unique_id`; **gene_panel_to_gene_derived** lists each panel's genes.
 
 ### CRITICAL: Use Derived Tables
 **Don't join raw tables manually.** Use these pre-computed views:
@@ -369,6 +369,20 @@ For accurate gene mutation frequency calculations, you must use gene-specific pr
 **sample_to_gene_panel_derived**: Gene-specific profiling coverage data
 - Use for calculating gene-specific profiled sample denominators
 - Critical for accurate frequency calculations per gene
+
+### How many specimens were tested on each panel?
+
+One specimen can have separate mutation, copy number and structural variant profiles on the same panel. `count(*)` counts those assignments. Count distinct specimens in each group, including after joining sample attributes such as `SAMPLE_TYPE`.
+
+```sql
+SELECT gene_panel_id, uniqExact(sample_unique_id) AS specimens
+FROM sample_to_gene_panel_derived
+WHERE cancer_study_identifier = 'msk_impact_2017'
+GROUP BY gene_panel_id
+ORDER BY gene_panel_id;
+```
+
+For mutation testing only, add `AND alteration_type = 'MUTATION_EXTENDED'` before grouping. Keep the distinct count even when filtering by type. For a study total, count distinct samples across panels because one sample can belong to several panels. For a gene frequency, use the gene-specific coverage in Step 2 below. Samples without mutation profiling cannot enter that denominator.
 
 ## Critical Principles
 
@@ -423,7 +437,7 @@ WHERE stgp.alteration_type = 'MUTATION_EXTENDED'
 ```
 
 ### WES (Whole Exome Sequencing) Studies
-For studies using WES (gene_panel_id = 'WES'), ALL genes are profiled in ALL samples. You can use a simpler approach:
+When every mutation profile in the study uses WES, count specimens with a mutation profile. Some study specimens may lack one. For mixed WES and panel studies use the panel and WES coverage views above.
 
 ```sql
 -- For WES studies: total profiled = total samples with mutation profiling

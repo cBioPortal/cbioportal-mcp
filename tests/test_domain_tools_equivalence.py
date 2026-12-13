@@ -774,3 +774,26 @@ def test_gene_parameter_views_echo_the_gene(ch):
         rows = _rows(client, f"SELECT hugo_gene_symbol FROM {view}({args})")
         assert rows, view
         assert {r["hugo_gene_symbol"] for r in rows} == {gene}, view
+
+
+@pytest.mark.parametrize("study", ["study_panel", "study_mixed", "study_wes"])
+def test_panel_guide_counts_distinct_specimens(ch, study):
+    """Execute the guide example against samples with several profiles per panel (#265)."""
+    client, tables = ch
+    guide = REPO / "src/cbioportal_mcp/resources/mutation-frequency-guide.md"
+    section = guide.read_text(encoding="utf-8").split(
+        "### How many specimens were tested on each panel?", 1
+    )[1]
+    sql = section.split("```sql", 1)[1].split("```", 1)[0].strip().rstrip(";")
+    sql = sql.replace("'msk_impact_2017'", f"'{study}'")
+    expected = {}
+    assignments = 0
+    for sample, _, panel, study_id, _ in tables["sample_to_gene_panel_derived"]:
+        if study_id == study:
+            expected.setdefault(panel, set()).add(sample)
+            assignments += 1
+    assert assignments > sum(map(len, expected.values()))
+    assert _rows(client, sql) == [
+        {"gene_panel_id": panel, "specimens": len(samples)}
+        for panel, samples in sorted(expected.items())
+    ]
