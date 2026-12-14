@@ -117,6 +117,8 @@ WHERE alteration_type = 'MUTATION_EXTENDED'
 
 DROP VIEW IF EXISTS gene_mutation_frequency_by_cancer_type;
 
+-- Retain measured groups with zero alterations. The gene-catalog guard keeps
+-- WES coverage from turning an unknown gene string into a zero-frequency result.
 CREATE VIEW gene_mutation_frequency_by_cancer_type SQL SECURITY INVOKER AS
 WITH cohort AS (
     SELECT cancer_study_identifier
@@ -157,14 +159,15 @@ profiled AS (
     JOIN sample_cancer_type sct USING (sample_unique_id)
     GROUP BY sct.cancer_type
 )
-SELECT a.cancer_type,
-       a.altered_samples,
+SELECT p.cancer_type,
+       coalesce(a.altered_samples, 0) AS altered_samples,
        p.profiled_samples,
-       ROUND(a.altered_samples * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct,
+       ROUND(coalesce(a.altered_samples, 0) * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct,
        {gene:String} AS hugo_gene_symbol
-FROM altered a
-JOIN profiled p USING (cancer_type)
-WHERE p.profiled_samples >= 50;
+FROM profiled p
+LEFT JOIN altered a USING (cancer_type)
+WHERE p.profiled_samples >= 50
+  AND {gene:String} IN (SELECT hugo_gene_symbol FROM gene);
 
 
 
@@ -232,14 +235,15 @@ profiled AS (
     JOIN sample_cancer_type sct USING (sample_unique_id)
     GROUP BY sct.cancer_type
 )
-SELECT a.cancer_type,
-       a.altered_samples,
+SELECT p.cancer_type,
+       coalesce(a.altered_samples, 0) AS altered_samples,
        p.profiled_samples,
-       ROUND(a.altered_samples * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct,
+       ROUND(coalesce(a.altered_samples, 0) * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct,
        {gene:String} AS hugo_gene_symbol
-FROM altered a
-JOIN profiled p USING (cancer_type)
-WHERE p.profiled_samples >= 50;
+FROM profiled p
+LEFT JOIN altered a USING (cancer_type)
+WHERE p.profiled_samples >= 50
+  AND {gene:String} IN (SELECT hugo_gene_symbol FROM gene);
 
 -- ============================================================================
 -- gene_mutation_frequency_in_studies — ad-hoc cohort of named studies
@@ -308,14 +312,15 @@ profiled AS (
     JOIN sample_cancer_type sct USING (sample_unique_id)
     GROUP BY sct.cancer_type
 )
-SELECT a.cancer_type,
-       a.altered_samples,
+SELECT p.cancer_type,
+       coalesce(a.altered_samples, 0) AS altered_samples,
        p.profiled_samples,
-       ROUND(a.altered_samples * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct,
+       ROUND(coalesce(a.altered_samples, 0) * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct,
        {gene:String} AS hugo_gene_symbol
-FROM altered a
-JOIN profiled p USING (cancer_type)
-WHERE p.profiled_samples >= 50;
+FROM profiled p
+LEFT JOIN altered a USING (cancer_type)
+WHERE p.profiled_samples >= 50
+  AND {gene:String} IN (SELECT hugo_gene_symbol FROM gene);
 
 -- ============================================================================
 -- gene_alteration_frequency_by_cancer_type — generalize to CNA + SV
@@ -391,31 +396,30 @@ altered AS (
       )
     GROUP BY sct.cancer_type
 ),
+eligible_profiles AS (
+    -- Continuous copy-number values cannot supply AMP or HOMDEL calls.
+    -- Apply the same rule to panel and genome-wide coverage before counting.
+    SELECT sample_unique_id, cancer_study_identifier, gene_panel_id
+    FROM sample_to_gene_panel_derived
+    WHERE alteration_type = multiIf(
+          {alteration:String} = 'mutation',           'MUTATION_EXTENDED',
+          {alteration:String} = 'amplification',      'COPY_NUMBER_ALTERATION',
+          {alteration:String} = 'deep_deletion',      'COPY_NUMBER_ALTERATION',
+          {alteration:String} = 'structural_variant', 'STRUCTURAL_VARIANT',
+          '')
+      AND (alteration_type != 'COPY_NUMBER_ALTERATION'
+           OR genetic_profile_id IN (SELECT stable_id FROM genetic_profile WHERE datatype = 'DISCRETE'))
+),
 profiled_samples_for_gene AS (
-    -- Map the user-facing alteration token to the alteration_type stored
-    -- on sample_to_gene_panel_derived. Same gene-in-panel-or-WES branch
-    -- as the mutation view, but with the matching alteration_type filter.
     SELECT stgp.sample_unique_id, stgp.cancer_study_identifier
-    FROM sample_to_gene_panel_derived stgp
+    FROM eligible_profiles stgp
     JOIN gene_panel_to_gene_derived gpg ON stgp.gene_panel_id = gpg.gene_panel_id
     WHERE gpg.gene = {gene:String}
       AND stgp.gene_panel_id != 'WES'
-      AND stgp.alteration_type = multiIf(
-          {alteration:String} = 'mutation',           'MUTATION_EXTENDED',
-          {alteration:String} = 'amplification',      'COPY_NUMBER_ALTERATION',
-          {alteration:String} = 'deep_deletion',      'COPY_NUMBER_ALTERATION',
-          {alteration:String} = 'structural_variant', 'STRUCTURAL_VARIANT',
-          '')
     UNION ALL
     SELECT sample_unique_id, cancer_study_identifier
-    FROM sample_to_gene_panel_derived
+    FROM eligible_profiles
     WHERE gene_panel_id = 'WES'
-      AND alteration_type = multiIf(
-          {alteration:String} = 'mutation',           'MUTATION_EXTENDED',
-          {alteration:String} = 'amplification',      'COPY_NUMBER_ALTERATION',
-          {alteration:String} = 'deep_deletion',      'COPY_NUMBER_ALTERATION',
-          {alteration:String} = 'structural_variant', 'STRUCTURAL_VARIANT',
-          '')
 ),
 profiled AS (
     SELECT sct.cancer_type,
@@ -425,14 +429,15 @@ profiled AS (
     JOIN sample_cancer_type sct USING (sample_unique_id)
     GROUP BY sct.cancer_type
 )
-SELECT a.cancer_type,
-       a.altered_samples,
+SELECT p.cancer_type,
+       coalesce(a.altered_samples, 0) AS altered_samples,
        p.profiled_samples,
-       ROUND(a.altered_samples * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct,
+       ROUND(coalesce(a.altered_samples, 0) * 100.0 / NULLIF(p.profiled_samples, 0), 1) AS frequency_pct,
        {gene:String} AS hugo_gene_symbol
-FROM altered a
-JOIN profiled p USING (cancer_type)
-WHERE p.profiled_samples >= 50;
+FROM profiled p
+LEFT JOIN altered a USING (cancer_type)
+WHERE p.profiled_samples >= 50
+  AND {gene:String} IN (SELECT hugo_gene_symbol FROM gene);
 
 -- ============================================================================
 -- top_mutated_genes_in_cohort — top-N most-mutated genes in a cohort
