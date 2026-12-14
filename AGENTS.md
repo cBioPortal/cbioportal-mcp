@@ -15,8 +15,12 @@ SQL scripts in `sql/` directory (numeric prefix = apply order; see `sql/README.m
 - `1-add-column-comments.sql` - Adds helpful column comments
 - `2-add-oncotree-fields.sql` - Denormalizes OncoTree onto `type_of_cancer`
 - `3-add-cancer-study-query-preferences.sql` - Creates the cohort-lookup table
-- `4-mutation-frequency-views.sql` - WES-aware views for mutation-frequency denominators + parameterized `gene_mutation_frequency_by_cancer_type(preference, gene)` recipe view + `top_mutated_genes_in_cohort` / `top_mutated_genes_in_study` + single-study portal-chart views (`gene_mutation_variants_in_study`, `co_altered_genes_in_study`, `top_cna_genes_in_study`, `gene_cna_distribution_in_study`, `top_sv_genes_in_study`) with CNA/SV coverage views
+- `4-mutation-frequency-views.sql` - WES-aware views for mutation-frequency denominators + parameterized `gene_mutation_frequency_by_cancer_type(preference, gene)` recipe view + `top_mutated_genes_in_cohort` / `top_mutated_genes_in_study` + `gene_alteration_counts_per_study` (raw-SQL parity for `cross_study_alteration_frequency`) + single-study portal-chart views (`gene_mutation_variants_in_study`, `co_altered_genes_in_study`, `top_cna_genes_in_study`, `gene_cna_distribution_in_study`, `top_sv_genes_in_study`) with CNA/SV coverage views
 - `5-gene-expression-views.sql` - Expression / copy-number-value / methylation views (`gene_pair_coexpression`); backed by `genetic_alteration_derived`
+- `6-add-study-data-type-counts.sql` - Per-study sample counts by data type on `cancer_study`
+- `7-clinical-views.sql` - `treatment_event_agents` + single-study treatment & clinical-attribute count views
+- `8-study-scoped-tables.sql` - `sample_list_members` + `cancer_study_identifier` across study-scoped tables
+- `9-hide-raw-tables.sql` - Drops raw cBioPortal tables after derived views/tables are built
 - `portal-specific/<portal-name>/*.sql` - Deployment-specific cohorts (e.g. `portal-specific/public-portal/0-preferences.sql`). Existence-gated so they're no-ops on other deployments.
 
 **Example**: The `sample.sample_type` column contained "Primary Solid Tumor" for ALL samples, causing agents to report wrong counts for "primary samples". Solution: Remove the column entirely.
@@ -132,8 +136,12 @@ sql/
 ├── 1-add-column-comments.sql                    # Add helpful column comments
 ├── 2-add-oncotree-fields.sql                    # Denormalize OncoTree onto type_of_cancer
 ├── 3-add-cancer-study-query-preferences.sql     # cancer_study_query_preferences table + portable preferences
-├── 4-mutation-frequency-views.sql                # Mutation-frequency parameterized views + coverage building blocks
+├── 4-mutation-frequency-views.sql                # Mutation-frequency & cross-study parameterized views + coverage building blocks
 ├── 5-gene-expression-views.sql                   # Expression / CN / methylation correlation views
+├── 6-add-study-data-type-counts.sql              # Per-study sample counts by data type on cancer_study
+├── 7-clinical-views.sql                          # Treatment & clinical-attribute count views
+├── 8-study-scoped-tables.sql                     # sample_list_members & study-scoped tables
+├── 9-hide-raw-tables.sql                         # Drop raw cBioPortal tables after prep
 └── portal-specific/                             # Deployment-specific preferences (iterated after portable files)
     └── public-portal/
         └── 0-preferences.sql                    # cbioportal.org cohort rows (gated, no-op elsewhere)

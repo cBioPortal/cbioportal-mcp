@@ -1,0 +1,19 @@
+{
+  "name": "cbioportal-oncoprint-widget",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "MCP Apps (ui://cbioportal/oncoprint) OncoPrint widget. Built to a single self-contained HTML file consumed by the Python server.",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "1.0.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vite": "^6.0.7",
+    "vite-plugin-singlefile": "^2.1.0"
+  }
+}

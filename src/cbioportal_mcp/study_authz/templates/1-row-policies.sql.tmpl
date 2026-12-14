@@ -784,6 +784,7 @@ CREATE ROW POLICY OR REPLACE cbioportal_mcp_view_clinical_attribute_counts ON __
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_view_cna_panel_gene_coverage ON __CLICKHOUSE_DATABASE__.cna_panel_gene_coverage AS PERMISSIVE FOR SELECT USING 1 TO __POLICY_TARGET__;
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_view_cna_wes_coverage ON __CLICKHOUSE_DATABASE__.cna_wes_coverage AS PERMISSIVE FOR SELECT USING 1 TO __POLICY_TARGET__;
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_view_co_altered_genes_in_study ON __CLICKHOUSE_DATABASE__.co_altered_genes_in_study AS PERMISSIVE FOR SELECT USING 1 TO __POLICY_TARGET__;
+CREATE ROW POLICY OR REPLACE cbioportal_mcp_view_gene_alteration_counts_per_study ON __CLICKHOUSE_DATABASE__.gene_alteration_counts_per_study AS PERMISSIVE FOR SELECT USING 1 TO __POLICY_TARGET__;
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_view_gene_alteration_frequency_by_cancer_type ON __CLICKHOUSE_DATABASE__.gene_alteration_frequency_by_cancer_type AS PERMISSIVE FOR SELECT USING 1 TO __POLICY_TARGET__;
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_view_gene_cna_distribution_in_study ON __CLICKHOUSE_DATABASE__.gene_cna_distribution_in_study AS PERMISSIVE FOR SELECT USING 1 TO __POLICY_TARGET__;
 CREATE ROW POLICY OR REPLACE cbioportal_mcp_view_gene_mutation_frequency_by_cancer_type ON __CLICKHOUSE_DATABASE__.gene_mutation_frequency_by_cancer_type AS PERMISSIVE FOR SELECT USING 1 TO __POLICY_TARGET__;

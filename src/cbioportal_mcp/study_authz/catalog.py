@@ -237,6 +237,7 @@ STUDY_SCOPED_VIEWS: frozenset[str] = frozenset(
         "cna_panel_gene_coverage",
         "cna_wes_coverage",
         "co_altered_genes_in_study",
+        "gene_alteration_counts_per_study",
         "gene_alteration_frequency_by_cancer_type",
         "gene_cna_distribution_in_study",
         "gene_mutation_frequency_by_cancer_type",

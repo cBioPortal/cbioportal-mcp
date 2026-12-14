@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Cross-study alteration frequency</title>
+<!--
+  cBioPortal MCP — Cross-study alteration frequency forest-plot widget
+  (MCP Apps / ui:// resource).
+
+  This file is the SOURCE shell. The shipped widget at
+  src/cbioportal_mcp/resources/widgets/forest.html is BUILT from here by Vite
+  (`npm run build` in frontend/forest), which inlines src/main.ts and the
+  @modelcontextprotocol/ext-apps App SDK into a single self-contained HTML file.
+
+  The plot is driven by the `cross_study_alteration_frequency` tool's structured
+  result, delivered by the host over the MCP Apps (io.modelcontextprotocol/ui)
+  protocol. Fully self-contained (no network calls). See src/main.ts for the
+  data contract and host wiring; in dev mode (`npm run dev`),
+  `forest.html?preview=1` renders captured preview payloads
+  (add `&case=many|overlap|notcovered|error`, `&theme=dark`).
+-->
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1a1a1a;
+    --muted: #666;
+    --grid: #e6e8eb;
+    --panel: #f7f7f8;
+    --border: #e0e0e0;
+    --line: #c9ced4;
+    --marker: #26415a;
+    --pooled: #0e7a8e;
+    --overlap: #b3413f;
+    --amber: #9a6b12;
+    --badge-bg: #eef1f4;
+  }
+  :root[data-theme="dark"] {
+    --bg: #1e1e22;
+    --fg: #e8e8ea;
+    --muted: #a0a0a8;
+    --grid: #2f2f36;
+    --panel: #26262b;
+    --border: #3a3a42;
+    --line: #4a4f58;
+    --marker: #9eb6cc;
+    --pooled: #48b5c8;
+    --overlap: #e27c86;
+    --amber: #e0b15a;
+    --badge-bg: #2c3038;
+  }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 13px; line-height: 1.4;
+  }
+  #root { padding: 12px 14px 16px; box-sizing: border-box; position: relative; }
+  .fx-header { margin-bottom: 6px; }
+  .fx-title { font-size: 15px; font-weight: 600; }
+  .fx-subtitle { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .fx-chart-wrap { position: relative; overflow-x: auto; }
+  .fx-chart { height: auto; display: block; max-width: 100%; }
+  .fx-colhead { fill: var(--muted); font-size: 10px; letter-spacing: 0.06em; }
+  .fx-label { fill: var(--fg); font-size: 12px; }
+  .fx-label.fx-dim { fill: var(--muted); }
+  .fx-label.fx-struck { text-decoration: line-through; fill: var(--muted); }
+  .fx-num { fill: var(--fg); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .fx-num.fx-dim { fill: var(--muted); }
+  .fx-pooled-label { fill: var(--fg); font-size: 12px; font-weight: 600; }
+  .fx-ref-label { fill: var(--muted); font-size: 11px; }
+  .fx-axis { stroke: var(--line); stroke-width: 1; }
+  .fx-tick { stroke: var(--muted); stroke-width: 1; }
+  .fx-tick-text { fill: var(--muted); font-size: 10.5px; }
+  .fx-rowline { stroke: var(--grid); stroke-width: 1; }
+  .fx-ci { stroke: var(--marker); stroke-width: 1.5; }
+  .fx-ci.fx-faint { stroke-opacity: 0.45; }
+  .fx-sq { fill: var(--marker); }
+  .fx-sq.fx-hollow { fill: var(--bg); stroke: var(--marker); stroke-width: 1.5; }
+  .fx-sq.fx-faint { fill-opacity: 0.35; }
+  .fx-diamond { fill: var(--pooled); }
+  .fx-diamond-ref { fill: none; stroke: var(--pooled); stroke-width: 1.2; stroke-dasharray: 3 2; }
+  .fx-pooled-line { stroke: var(--pooled); stroke-width: 1; stroke-dasharray: 4 3; }
+  .fx-badge-bg { fill: var(--badge-bg); }
+  .fx-badge { fill: var(--muted); font-size: 9.5px; font-weight: 600; letter-spacing: 0.03em; }
+  .fx-badge-bg.fx-overlap { fill: var(--badge-bg); }
+  .fx-badge.fx-overlap { fill: var(--overlap); }
+  .fx-badge.fx-amber { fill: var(--amber); }
+  .fx-hit { fill: transparent; cursor: default; }
+  .fx-stats { margin: 8px 0 0; font-size: 12px; line-height: 1.5; }
+  .fx-stats div { margin: 1px 0; }
+  .fx-stats b { font-weight: 600; }
+  .fx-stats .fx-muted { color: var(--muted); }
+  .fx-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 2px; align-items: center; color: var(--muted); font-size: 11px; }
+  .fx-legend-item { display: flex; align-items: center; gap: 6px; }
+  .fx-legend svg { display: block; }
+  .fx-warnings { margin-top: 10px; color: var(--muted); font-size: 11.5px; }
+  .fx-warnings ul { margin: 2px 0 0; padding-left: 18px; }
+  .fx-notes { margin-top: 8px; color: var(--muted); font-size: 11px; font-style: italic; }
+  .fx-notes ul { margin: 2px 0 0; padding-left: 18px; }
+  .fx-state {
+    display: flex; align-items: center; justify-content: center;
+    min-height: 160px; color: var(--muted); text-align: center; padding: 24px;
+  }
+  .fx-state.error { color: #d62728; }
+  .fx-tooltip {
+    position: absolute; pointer-events: none; z-index: 5;
+    background: var(--panel); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 8px; font-size: 11.5px; line-height: 1.5; max-width: 320px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+    transform: translate(-50%, calc(-100% - 14px));
+    opacity: 0; transition: opacity 0.08s ease-out;
+  }
+  .fx-tooltip.fx-show { opacity: 1; }
+  .fx-tt-title { font-weight: 600; margin-bottom: 3px; }
+  .fx-tt-row { color: var(--muted); }
+  .fx-tt-row b { color: var(--fg); font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="root"><div class="fx-state">Loading forest plot…</div></div>
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>

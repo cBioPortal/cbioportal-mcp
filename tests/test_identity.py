@@ -575,7 +575,7 @@ def test_real_google_discovery_and_registration_survive_adapter():
     from importlib.metadata import version
 
     # Deliberate upgrade tripwire: the adapter uses this version's private API.
-    assert version("fastmcp") == "2.13.3", "Revalidate CombinedAuth's _get_resource_url adapter"
+    assert version("fastmcp") == "2.14.7", "Revalidate CombinedAuth's _get_resource_url adapter"
     from fastmcp.server.auth.providers.google import GoogleProvider
     from key_value.aio.stores.memory import MemoryStore
 

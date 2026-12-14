@@ -1,4 +1,4 @@
-"""Google OAuth + trusted LibreChat bridge admission for FastMCP 2.13.
+"""Google OAuth + trusted LibreChat bridge admission for FastMCP 2.14.
 
 FastMCP 2's built-in HTTP auth wrapper requires a bearer on every request.
 Mount Google's discovery/login routes separately so a bridge request (or a
@@ -227,7 +227,7 @@ class IdentityHTTPMiddleware:
         if not decision.allowed:
             headers = {"WWW-Authenticate": 'Bearer error="invalid_token"'}
             if self.auth.google:
-                # FastMCP 2.13.3 private API: the real-provider integration
+                # FastMCP 2.14.7 private API: the real-provider integration
                 # test pins this version and checks discovery/challenge URLs.
                 resource_url = self.auth.google._get_resource_url(self.paths[0])
                 from mcp.server.auth.routes import build_resource_metadata_url

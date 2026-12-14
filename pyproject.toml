@@ -9,11 +9,11 @@ description = "A specialized MCP interface for cBioPortal data analysis"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
-authors = [
-    { name = "cBioPortal MCP Contributors" }
-]
+authors = [{ name = "cBioPortal MCP Contributors" }]
 dependencies = [
-    "fastmcp>=2.12.3,<3.0.0",
+    # >=2.14.0 adds RFC 2045 MIME parameters (text/html;profile=mcp-app) required
+    # by MCP Apps while staying on FastMCP 2.x for mcp-clickhouse==0.5.0.
+    "fastmcp>=2.14.0,<3.0.0",
     # 0.5.0 caches clients natively (connection reuse, server-side cancellation,
     # https://github.com/ClickHouse/mcp-clickhouse/pull/152) so cbioportal_mcp no
     # longer needs its own pooling patch. Stay off 0.6.0, which moves to FastMCP 4.
@@ -26,18 +26,13 @@ dependencies = [
     "ddtrace",
     # Adds the `redis` extra to fastmcp's own py-key-value-aio pin (which only
     # requests `disk` and `memory`) so RedisStore is importable for OAuth
-    # client/token storage. Version range mirrors fastmcp>=2.10,<2.14's pin
+    # client/token storage. Version range mirrors fastmcp 2.14's pin
     # so both requirements resolve to one shared py-key-value-aio install.
     "py-key-value-aio[redis]>=0.2.8,<0.4.0",
 ]
 
 [project.optional-dependencies]
-dev = [
-    "pytest",
-    "pytest-asyncio",
-    "black",
-    "ruff",
-]
+dev = ["pytest", "pytest-asyncio", "black", "ruff"]
 
 [project.scripts]
 cbioportal-mcp = "cbioportal_mcp.server:main"
@@ -46,15 +41,14 @@ cbioportal-mcp = "cbioportal_mcp.server:main"
 packages = ["src/cbioportal_mcp"]
 
 [tool.hatch.build.targets.sdist]
-include = [
-    "/src",
-    "/README.md",
-    "/pyproject.toml",
-]
+include = ["/src", "/README.md", "/pyproject.toml"]
 
-# Include resource files in the package
 [tool.hatch.build.targets.wheel.force-include]
 "src/cbioportal_mcp/resources" = "cbioportal_mcp/resources"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
 
 [tool.black]
 line-length = 100
@@ -63,5 +57,7 @@ target-version = ["py310"]
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+
+[tool.ruff.lint]
 select = ["E", "F", "W", "B", "I"]
 ignore = []

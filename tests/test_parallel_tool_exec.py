@@ -56,6 +56,14 @@ OFFLOADED_TOOLS = [
     "read_guide",
     "get_general_guide",
     "list_study_guides",
+    "survival_curve",
+    "oncoprint",
+    "mutation_diagram",
+    "alteration_cooccurrence",
+    "cross_study_alteration_frequency",
+    "alteration_enrichment",
+    "nucleotide_variants",
+    "mutation_allele_frequency",
 ]
 
 

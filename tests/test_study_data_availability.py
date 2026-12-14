@@ -52,6 +52,18 @@ async def test_every_registered_tool_and_resource_is_gated(degraded, monkeypatch
         "get_top_altered_genes",
         "get_gene_frequency_by_cancer_type",
         "get_profiled_counts",
+        "survival_curve",
+        "oncoprint",
+        "mutation_diagram",
+        "alteration_cooccurrence",
+        "cross_study_alteration_frequency",
+        "alteration_enrichment",
+        "nucleotide_variants",
+        "mutation_allele_frequency",
+        "pie_chart",
+        "bar_chart",
+        "line_chart",
+        "histogram_chart",
     }
     assert set(tools) == study_tools | {
         "clickhouse_list_tables",
@@ -68,6 +80,7 @@ async def test_every_registered_tool_and_resource_is_gated(degraded, monkeypatch
 
     # Even static files and warm caches must not be consulted.
     monkeypatch.setattr(server, "_load_resource", touched)
+    monkeypatch.setattr(server.ui, "load_widget", touched)
     monkeypatch.setattr(server, "_cache_get", touched)
     monkeypatch.setattr(server, "run_select_query", touched)
     async with Client(server.mcp) as client:
@@ -80,6 +93,14 @@ async def test_every_registered_tool_and_resource_is_gated(degraded, monkeypatch
             "get_top_altered_genes": {"study_id": "public_study"},
             "get_gene_frequency_by_cancer_type": {"gene": "TP53"},
             "get_profiled_counts": {"study_id": "public_study"},
+            "cross_study_alteration_frequency": {"gene": "TP53"},
+            "alteration_enrichment": {"group_a": "TP53: MUT"},
+            "nucleotide_variants": {"gene": "TP53"},
+            "mutation_allele_frequency": {"alteration": "TP53: MUT"},
+            "pie_chart": {"slices": [{"label": "A", "value": 1}]},
+            "bar_chart": {"categories": ["A"], "series": [{"name": "S", "values": [1]}]},
+            "line_chart": {"series": [{"name": "S", "y": [1]}]},
+            "histogram_chart": {"values": [1, 2, 3]},
         }
         for name in sorted(study_tools):
             result = await client.call_tool(name, arguments.get(name, {}), raise_on_error=False)
@@ -346,8 +367,11 @@ async def test_prompts_require_explicit_classification():
 
 
 @pytest.mark.parametrize("transport", ["http", "sse"])
-def test_served_http_routes_require_explicit_classification(monkeypatch, transport):
+def test_served_http_routes_require_explicit_classification(monkeypatch, tmp_path, transport):
+    import fastmcp
     from starlette.routing import Mount
+
+    monkeypatch.setattr(fastmcp.settings, "home", tmp_path)
 
     for name, value in {
         "CBIOPORTAL_MCP_GOOGLE_CLIENT_ID": "test-client",

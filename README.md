@@ -2,7 +2,7 @@
 
 > **WARNING ⚠️: This is still under construction**
 
-A wrapper around the [mcp-clickhouse server](https://github.com/ClickHouse/mcp-clickhouse) adding a [cBioPortal-specific system prompt](https://github.com/cBioPortal/cbioportal-mcp/blob/main/src/cbioportal_mcp/resources/system-prompt.md).
+A wrapper around the [mcp-clickhouse server](https://github.com/ClickHouse/mcp-clickhouse) adding a [cBioPortal-specific system prompt](src/cbioportal_mcp/resources/system-prompt.md), query guides, statistical analysis tools, and interactive MCP Apps visualizations.
 
 ## Installation
 
@@ -144,12 +144,14 @@ For an end-to-end reference deployment (Kubernetes CronJob that handles the clon
 
 To connect to the MCP server and see requests and replies, use MCP Inspector.
 You can run it with:
+
 ```bash
 CBIOPORTAL_MCP_STUDY_FILTERING=off CBIOPORTAL_MCP_LOCAL_DEV=1 \
   CLICKHOUSE_MCP_SERVER_TRANSPORT=stdio fastmcp dev inspector src/cbioportal_mcp/server.py
 ```
 
 ### Running the Server
+
 ```bash
 # For development
 python -m cbioportal_mcp.server
@@ -159,6 +161,7 @@ cbioportal-mcp
 ```
 
 ### Running in Docker
+
 ```bash
 # Build the image
 docker build -t cbioportal-mcp -f docker/Dockerfile .
@@ -166,6 +169,17 @@ docker run -p 8000:8000 -e CBIOPORTAL_MCP_STUDY_FILTERING=off \
   -e CBIOPORTAL_MCP_AUTH_ENFORCEMENT=off -e CBIOPORTAL_MCP_AUTH_TEST_USERS= \
   -e CBIOPORTAL_MCP_PUBLIC_DB_CHECK=off cbioportal-mcp
 ```
+
+### Running tests
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+The statistical modules, OQL parser, data apps, charts, guides, study access control, and MCP Apps UI wiring are covered
+by DB-free unit tests in [`tests/`](tests/) (live ClickHouse tests skip automatically unless
+`CLICKHOUSE_HOST` is configured).
 
 ### Chat eval (CI)
 

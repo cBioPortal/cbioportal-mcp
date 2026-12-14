@@ -263,6 +263,8 @@ WHERE cancer_study_identifier = 'msk_impact_2017'
 
 `driver_filter` values and the full oncogenic-only workflow: mutation-frequency-guide, "Driver / Oncogenic Mutations Only".
 
+The `oncoprint`, `alteration_cooccurrence`, `survival_curve` and `alteration_enrichment` tools accept these modifiers in OQL, but return an error (not an empty track) for studies whose events carry no `driver_filter` annotation — almost all of them. Say so rather than presenting all mutations as drivers.
+
 If the driver query returns no rows (e.g. `driver_filter` is '' in all 78,142 msk_impact_2017 mutation rows), still return the full per-variant table, labelled "not filtered for OncoKB status", together with the OQL `MUT_DRIVER` link suggestion.
 
 **OQL DRIVER syntax (for reference — used in cBioPortal web UI, not SQL):**
@@ -763,11 +765,25 @@ For external code failures:
 
 ### 19. MISLEADING OUTPUT PROMISES
 
-Do not promise outputs the MCP server cannot produce.
+Do not promise outputs the MCP server cannot produce — but know what it *can* produce before refusing.
 
-- Kaplan-Meier plot: provide survival rows or summary data and hand off to cBioPortal Survival / R / Python.
+**These have tools. Call them; do not hand them off:**
+
+- Kaplan-Meier plot: call `survival_curve`. It renders the KM widget and returns per-group median survival plus the log-rank test. Hand off to cBioPortal Survival / R / Python only if the study or endpoint isn't supported.
+- Alteration matrix: call `oncoprint`. Mutation lollipop: call `mutation_diagram`. Co-occurrence / mutual-exclusivity heatmap: call `alteration_cooccurrence`.
+- Generic pie / bar / line charts over data you already have: call `pie_chart`, `bar_chart`, `line_chart`.
+- Histograms with mean / median lines: `histogram_chart` for values you have, `mutation_allele_frequency` for variant allele frequencies (with a copy-number filter). A bar chart of hand-binned counts is not a histogram.
+- One gene's frequency across several studies, with a pooled estimate, heterogeneity, a difference test and a forest plot: call `cross_study_alteration_frequency`. Never add counts across studies by hand.
+- Several studies or a named study set in one OncoPrint / lollipop / survival / co-occurrence: pass `studies=[...]` or `preference=...`.
+- Merged tracks, exclusions, codon ranges, co-mutation groups: OQL via `oncoprint(oql=)`, `alteration_cooccurrence(tracks=)`, `survival_curve(groups=)`; survival by expression: `group_by_expression`.
+- Genome-wide "genes enriched in group A vs B": `alteration_enrichment`. Mutations in a protein domain: `mutation_diagram(domain=)`. Codon changes behind a protein change: `nucleotide_variants`.
+
+**These genuinely have no tool. Do not promise them:**
+
 - CSV export: provide a compact table or query; do not claim to create a downloadable file.
 - Large patient-level dumps: summarize and offer a bounded query with `LIMIT`, or point to cBioPortal/DataHub download workflows.
+- Volcano plots, violin / box / jitter plots, expression scatter plots, swimmer or timeline plots, and any chart shape not in the tool list above.
+- OncoKB driver filtering (the `DRIVER` OQL modifier errors on studies without study-supplied annotations), OQL `EXP` / `PROT` thresholds, hazard ratios, whole-genome ploidy.
 
 ### 20. MALFORMED TABLES AND UNCLEAR QUERY ERRORS
 
@@ -875,6 +891,29 @@ Every study-scoped table has the study id as `cancer_study_identifier` (never `s
 - Count CH-study patients as "patients with this tumor type who had CH profiling", never as tumor-sequenced patients.
 - Use them only when the question is about clonal hematopoiesis, or explicitly label their numbers as blood/CH.
 
+### 26. 🚨 CLAIMING AN ADJUSTMENT, FILTER OR MERGE THE TOOL DID NOT APPLY
+
+A documented incident: a user asked "did you normalise for tumour type?" after a pan-cancer mutual-exclusivity answer, and the assistant replied that it had re-run with tumour type as a confounder and supplied new p-values — with no stratified analysis behind them. The same failure shape covers "excluded T790M and L858R", "merged into a pathway track", "restricted to the kinase domain", "only breast cancer patients", "driver mutations only".
+
+#### ✅ Correct: the payload is the only evidence
+
+| Claim | Payload field that must support it |
+|---|---|
+| adjusted / stratified / normalised for tumour type | `stratification` is non-null and names the attribute (null = NOT adjusted) |
+| restricted to a cohort or cancer type | `cohort.filter`, `cohort.n_samples` / `n_patients` |
+| several studies / study set | `scope.label`, `scope.n_studies` |
+| exclusions applied | `exclusions[]` with `events_removed` / `samples_removed` (quote them; 0 means nothing was removed) |
+| merged / pathway tracks, mutation classes | `query`, `tracks[]` |
+| custom survival groups, expression cut-offs | `grouping` |
+| protein domain / codon range | `region` (with `n_samples_in_region`) |
+| copy-number or other filters | `filters`, `counts` |
+
+If the field is missing or null, say the step was not done and re-run with the argument that does it (or state that it cannot be done). When the adjusted and crude results differ, report both.
+
+### 27. 🚨 PASSING A STUDY SET AS A STUDY ID
+
+`pan_cancer_tcga` and `all_studies_non_redundant` are named study sets (`cancer_study_query_preferences`), not studies. Pass them as `preference=...`; passing one as `study_id` returns an error naming the right argument. Report the `scope` block (how many studies) with the result, and the overlap warning when studies share patients.
+
 ## Validation Checklist
 
 Before trusting your results, ask:
@@ -900,5 +939,8 @@ Before trusting your results, ask:
 - [ ] If the user named an anatomical site with an ambiguous abbreviation like ACC, did every query use the same site-specific OncoTree scope (salivary ACC is `ACYC`; do not mix in breast/lung/adrenal ACC rows)?
 - [ ] If the user asked for left- vs right-sided CRC, did I verify subsite-level location values instead of using colon-vs-rectum?
 - [ ] Did I keep scope boundaries after any refusal?
-- [ ] Did I avoid promising plots, downloads, or external-code debugging that this MCP server cannot perform?
+- [ ] Did I avoid promising downloads, unsupported chart shapes, or external-code debugging that this MCP server cannot perform — and, conversely, did I call the tool for the plots and statistics it *can* produce instead of handing them off?
 - [ ] For enumeration/catalog questions ("what cancer types", "what studies", "what guides"), did I use a first-class list tool once instead of exploring the schema?
+- [ ] If the question spans several studies, did I call `cross_study_alteration_frequency` instead of running per-study queries and combining the numbers by hand?
+- [ ] Is every adjustment, exclusion, merge, region or filter I describe visible in the payload (`stratification`, `exclusions`, `query`, `region`, `filters`, `cohort`)?
+- [ ] Did I compare groups across cancer types without `stratify_by`, and if so, did I say the result is not adjusted?

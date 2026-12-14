@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Alteration Co-occurrence</title>
+<!--
+  cBioPortal MCP — Alteration co-occurrence widget (MCP Apps / ui:// resource).
+
+  This file is the SOURCE shell. The shipped widget at
+  src/cbioportal_mcp/resources/widgets/cooccurrence.html is BUILT from here by
+  Vite (`npm run build` in frontend/cooccurrence), which inlines src/main.ts and
+  the @modelcontextprotocol/ext-apps App SDK into a single self-contained HTML
+  file.
+
+  The heatmap is driven by the `alteration_cooccurrence` tool's structured
+  result, delivered by the host over the MCP Apps (io.modelcontextprotocol/ui)
+  protocol. This widget is fully self-contained (no network calls). See
+  src/main.ts for the data contract and host wiring.
+-->
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1a1a1a;
+    --muted: #666;
+    --grid: #ececef;
+    --panel: #f7f7f8;
+    --border: #e0e0e0;
+    --cell-stroke: #ffffff;
+    --diag: #eef0f3;
+    --pale: 245, 245, 247;
+    --cooc: 46, 139, 87;
+    --excl: 192, 57, 43;
+  }
+  :root[data-theme="dark"] {
+    --bg: #1e1e22;
+    --fg: #e8e8ea;
+    --muted: #a0a0a8;
+    --grid: #2f2f36;
+    --panel: #26262b;
+    --border: #3a3a42;
+    --cell-stroke: #1e1e22;
+    --diag: #2a2a30;
+    --pale: 52, 52, 60;
+    --cooc: 75, 192, 134;
+    --excl: 224, 99, 85;
+  }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 13px; line-height: 1.4;
+  }
+  #root { padding: 12px 14px 16px; box-sizing: border-box; position: relative; }
+  .co-header { margin-bottom: 6px; }
+  .co-title { font-size: 15px; font-weight: 600; }
+  .co-subtitle { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .co-chart-wrap { position: relative; overflow-x: auto; }
+  .co-chart { height: auto; display: block; max-width: 100%; }
+  .co-cell { stroke: var(--cell-stroke); stroke-width: 1.5; cursor: pointer; }
+  .co-diag { fill: var(--diag); }
+  .co-axis-text { fill: var(--fg); font-size: 11px; }
+  .co-axis-text.co-gene { font-style: italic; }
+  .co-freq-text { fill: var(--muted); font-size: 9.5px; }
+  .co-sig { fill: var(--fg); font-size: 12px; font-weight: 700; pointer-events: none; }
+  .co-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 10px 0 2px; align-items: center; }
+  .co-legend-title { color: var(--muted); font-size: 11px; }
+  .co-legend-item { display: flex; align-items: center; gap: 6px; font-size: 11.5px; }
+  .co-grad { width: 64px; height: 12px; border-radius: 2px; border: 1px solid var(--border); }
+  .co-swatch { width: 12px; height: 12px; border-radius: 2px; border: 1px solid var(--border); flex: 0 0 auto; }
+  .co-warnings { margin-top: 10px; color: var(--muted); font-size: 11.5px; }
+  .co-warnings ul { margin: 2px 0 0; padding-left: 18px; }
+  .co-notes { margin-top: 8px; color: var(--muted); font-size: 11px; font-style: italic; }
+  .co-state {
+    display: flex; align-items: center; justify-content: center;
+    min-height: 160px; color: var(--muted); text-align: center; padding: 24px;
+  }
+  .co-state.error { color: #d62728; }
+  .co-tooltip {
+    position: absolute; pointer-events: none; z-index: 5;
+    background: var(--panel); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 8px; font-size: 11.5px; line-height: 1.5; max-width: 280px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+    transform: translate(-50%, calc(-100% - 14px));
+    opacity: 0; transition: opacity 0.08s ease-out;
+  }
+  .co-tooltip.co-show { opacity: 1; }
+  .co-tt-title { font-weight: 600; margin-bottom: 3px; }
+  .co-tt-row { color: var(--muted); }
+  .co-tt-row b { color: var(--fg); font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="root"><div class="co-state">Loading co-occurrence heatmap…</div></div>
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>

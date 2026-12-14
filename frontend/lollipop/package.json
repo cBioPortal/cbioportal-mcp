@@ -1,0 +1,19 @@
+{
+  "name": "cbioportal-lollipop-widget",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "MCP Apps (ui://cbioportal/lollipop) mutation lollipop widget. Built to a single self-contained HTML file consumed by the Python server. Fetches Pfam domains + protein length from Genome Nexus at render time.",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "1.0.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vite": "^6.0.7",
+    "vite-plugin-singlefile": "^2.1.0"
+  }
+}

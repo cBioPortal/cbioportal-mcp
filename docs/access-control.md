@@ -49,7 +49,7 @@ How the enforcement switch changes things:
 
 The old `AUTH_REQUIRED` / `ALLOW_UNAUTHENTICATED` settings no longer do anything.
 
-FastMCP stays pinned at 2.13.3: a small adapter mounts the Google provider's OAuth endpoints and shares admission with the bridge, which avoids a FastMCP 3 upgrade (it conflicts with the current mcp-clickhouse).
+FastMCP stays on the 2.x line (pinned at 2.14.7 in `uv.lock`, which supports the `text/html;profile=mcp-app` MIME type for MCP Apps): a small adapter mounts the Google provider's OAuth endpoints and shares admission with the bridge, avoiding a FastMCP 3 upgrade (which conflicts with `mcp-clickhouse==0.5.0`).
 
 ## Public-database check
 

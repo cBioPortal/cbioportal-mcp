@@ -1055,3 +1055,111 @@ FROM altered_per_gene a
 LEFT JOIN panel_profiled_per_gene p USING (hugo_gene_symbol)
 ORDER BY altered_samples DESC, hugo_gene_symbol ASC
 LIMIT {top_n:UInt32};
+
+-- ============================================================================
+-- gene_alteration_counts_per_study — per-study counts (cross-study parity)
+-- ============================================================================
+-- Raw-SQL parity for the `cross_study_alteration_frequency` MCP tool (which
+-- returns one row per study with a panel-aware denominator and pools with a
+-- random-effects model in Python).
+--
+-- Parameters:
+--   studies         — Array(String) of cancer_study_identifier values
+--   gene            — HUGO gene symbol
+--   alteration      — 'mutation' | 'amplification' | 'deep_deletion' | 'structural_variant'
+--   oncotree_codes  — Array(String) of OncoTree codes matched per sample on the
+--                     ONCOTREE_CODE clinical attribute; pass [] for whole studies
+--
+-- Usage:
+--   SELECT * FROM gene_alteration_counts_per_study(
+--       studies        = ['msk_chord_2024', 'luad_tcga_pan_can_atlas_2018'],
+--       gene           = 'TP53',
+--       alteration     = 'mutation',
+--       oncotree_codes = ['LUAD']
+--   ) ORDER BY study;
+--
+-- Returns one row per study with cohort samples: (study, cohort_samples,
+-- profiled_samples, altered_samples, cohort_patients, profiled_patients,
+-- altered_patients, frequency_pct).
+-- ============================================================================
+
+DROP VIEW IF EXISTS gene_alteration_counts_per_study;
+
+CREATE VIEW gene_alteration_counts_per_study SQL SECURITY INVOKER AS
+WITH cohort AS (
+    SELECT sd.cancer_study_identifier, sd.sample_unique_id, sd.patient_unique_id
+    FROM sample_derived sd
+    WHERE sd.cancer_study_identifier IN {studies:Array(String)}
+      AND (
+        length({oncotree_codes:Array(String)}) = 0
+        OR sd.sample_unique_id IN (
+            SELECT sample_unique_id
+            FROM clinical_data_derived
+            WHERE cancer_study_identifier IN {studies:Array(String)}
+              AND attribute_name = 'ONCOTREE_CODE'
+              AND sample_unique_id != ''
+              AND upper(attribute_value) IN arrayMap(x -> upper(x), {oncotree_codes:Array(String)})
+        )
+      )
+),
+profiling_type AS (
+    SELECT multiIf(
+        {alteration:String} = 'mutation',           'MUTATION_EXTENDED',
+        {alteration:String} = 'amplification',      'COPY_NUMBER_ALTERATION',
+        {alteration:String} = 'deep_deletion',      'COPY_NUMBER_ALTERATION',
+        {alteration:String} = 'structural_variant', 'STRUCTURAL_VARIANT',
+        '') AS t
+),
+profiled AS (
+    -- Named-panel samples covering the gene, plus WES samples (all genes).
+    SELECT sample_unique_id, 1 AS is_profiled
+    FROM (
+        SELECT stgp.sample_unique_id
+        FROM sample_to_gene_panel_derived stgp
+        JOIN gene_panel_to_gene_derived gpg ON stgp.gene_panel_id = gpg.gene_panel_id
+        WHERE stgp.gene_panel_id != 'WES'
+          AND gpg.gene = {gene:String}
+          AND stgp.alteration_type = (SELECT t FROM profiling_type)
+          AND stgp.cancer_study_identifier IN {studies:Array(String)}
+        UNION DISTINCT
+        SELECT sample_unique_id
+        FROM sample_to_gene_panel_derived
+        WHERE gene_panel_id = 'WES'
+          AND alteration_type = (SELECT t FROM profiling_type)
+          AND cancer_study_identifier IN {studies:Array(String)}
+    )
+),
+altered AS (
+    SELECT DISTINCT ged.sample_unique_id, 1 AS is_altered
+    FROM genomic_event_derived ged
+    WHERE ged.cancer_study_identifier IN {studies:Array(String)}
+      AND ged.hugo_gene_symbol = {gene:String}
+      AND ged.off_panel = 0
+      AND (
+        ({alteration:String} = 'mutation'
+            AND ged.variant_type = 'mutation'
+            AND lower(coalesce(ged.mutation_status, '')) != 'uncalled')
+        OR ({alteration:String} = 'amplification'
+            AND ged.variant_type = 'cna'
+            AND ged.cna_alteration = 2)
+        OR ({alteration:String} = 'deep_deletion'
+            AND ged.variant_type = 'cna'
+            AND ged.cna_alteration = -2)
+        OR ({alteration:String} = 'structural_variant'
+            AND ged.variant_type = 'structural_variant'
+            AND lower(coalesce(ged.mutation_status, '')) != 'uncalled')
+      )
+)
+SELECT c.cancer_study_identifier AS study,
+       uniqExact(c.sample_unique_id) AS cohort_samples,
+       uniqExactIf(c.sample_unique_id, p.is_profiled = 1) AS profiled_samples,
+       uniqExactIf(c.sample_unique_id, p.is_profiled = 1 AND a.is_altered = 1) AS altered_samples,
+       uniqExact(c.patient_unique_id) AS cohort_patients,
+       uniqExactIf(c.patient_unique_id, p.is_profiled = 1) AS profiled_patients,
+       uniqExactIf(c.patient_unique_id, p.is_profiled = 1 AND a.is_altered = 1) AS altered_patients,
+       ROUND(uniqExactIf(c.sample_unique_id, p.is_profiled = 1 AND a.is_altered = 1) * 100.0
+             / NULLIF(uniqExactIf(c.sample_unique_id, p.is_profiled = 1), 0), 1) AS frequency_pct
+FROM cohort c
+LEFT JOIN profiled p ON c.sample_unique_id = p.sample_unique_id
+LEFT JOIN altered a ON c.sample_unique_id = a.sample_unique_id
+GROUP BY study;

@@ -1,0 +1,26 @@
+# VCS and local tooling
+.git/
+.github/
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+__pycache__/
+*.py[cod]
+*.log
+
+# Frontend Node/Vite sources and dependencies (pre-built HTML bundles live under
+# src/cbioportal_mcp/resources/widgets/)
+frontend/
+
+# Local data and secrets
+clickhouse-data/
+.env
+.env.*
+sql/clone_db.sql
+
+# Docs and tests not needed in runtime image
+docs/
+tests/
