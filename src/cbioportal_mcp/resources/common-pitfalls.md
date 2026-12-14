@@ -506,6 +506,10 @@ SELECT mutation_variant FROM genomic_event_derived;
 
 ## ClickHouse-Specific Pitfalls
 
+### 12b. `_` IN LIKE IS A WILDCARD
+
+In `LIKE` / `ILIKE`, `_` matches any single character, so `attribute_name LIKE '%ER_%'` also matches `FRACTION_GENOME_ALTERED`, `CANCER_TYPE` and most other names. Combined with `ORDER BY attribute_name ... LIMIT`, the noise can push the attribute you were looking for out of the result. Escape it (`LIKE '%ER\\_%'`), or list distinct attribute names first (`SELECT DISTINCT attribute_name ...`) and filter values in a second query. An empty or truncated search is not evidence that an attribute is missing.
+
 ### 13. CTE COLUMN REFERENCE ISSUES
 
 ClickHouse has limitations with CTEs - you can't always reference CTE column aliases in outer expressions.
