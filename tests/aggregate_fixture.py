@@ -12,8 +12,7 @@ frequency recipes exist to get right:
     events per sample-gene;
   * samples with no CANCER_TYPE, and a study outside every preference;
   * continuous (log2) CNA profiles next to DISCRETE ones, including samples
-    that only have log2 data, and UNCALLED structural variants — the two
-    places where the single-study and cross-study recipes disagree.
+    that only have log2 data, and UNCALLED structural variants.
 
 Also provides a pure-Python oracle that computes the expected counts
 straight from the generated rows, independent of any SQL.
@@ -303,19 +302,19 @@ def _event_alteration(variant_type, status, cna):
     return None
 
 
-def _counts_as_profiled(alt_type, profile_id, *, single_study):
+def _counts_as_profiled(alt_type, profile_id):
     if alt_type not in GENOMIC_TYPES:
         return False
-    if single_study and alt_type == "COPY_NUMBER_ALTERATION":
+    if alt_type == "COPY_NUMBER_ALTERATION":
         return _datatype(profile_id) == "DISCRETE"
     return True
 
 
-def _profiled_sets(tables, *, single_study):
+def _profiled_sets(tables):
     """(study, profile_type, gene) -> set(samples), profile_type incl. 'ANY'."""
     panel_rows = defaultdict(set)  # (study, profile_type, sample) -> panels
     for sample, alt_type, panel, study, profile_id in tables["sample_to_gene_panel_derived"]:
-        if _counts_as_profiled(alt_type, profile_id, single_study=single_study):
+        if _counts_as_profiled(alt_type, profile_id):
             panel_rows[(study, alt_type, sample)].add(panel)
             panel_rows[(study, "ANY", sample)].add(panel)
     profiled = defaultdict(set)
@@ -349,7 +348,7 @@ def profile_type_of(alteration_type):
 
 def oracle_study_profiled(tables, study, alteration_type, gene) -> int:
     """Per-study denominator, also for genes that have no altered sample."""
-    profiled = _profiled_sets(tables, single_study=True)
+    profiled = _profiled_sets(tables)
     return len(profiled.get((study, profile_type_of(alteration_type), gene), ()))
 
 
@@ -358,7 +357,7 @@ def oracle_study_counts(tables) -> dict[tuple, tuple]:
 
     Single-study rules: DISCRETE CNA profiles only, UNCALLED SVs excluded.
     """
-    profiled = _profiled_sets(tables, single_study=True)
+    profiled = _profiled_sets(tables)
     altered, events = _altered_sets(tables)
     out = {}
     for (study, alt, gene), samples in altered.items():
@@ -370,15 +369,15 @@ def oracle_study_counts(tables) -> dict[tuple, tuple]:
 def oracle_cancer_type_counts(tables) -> dict[tuple, tuple]:
     """(preference, cancer_type, gene, alteration_type) -> (altered, profiled).
 
-    Include measured groups with zero alterations. Cross-study rules count every
-    CNA profile (incl. log2), and exclude UNCALLED SVs.
+    Include measured groups with zero alterations. Use the same discrete
+    CNA coverage and UNCALLED SV exclusions as the single-study counts.
     """
     cancer_type = {}
     for row in tables["clinical_data_derived"]:
         if row[3] == "CANCER_TYPE":
             cancer_type[row[1]] = row[4]
     valid_genes = {row[1] for row in tables["gene"]}
-    profiled = _profiled_sets(tables, single_study=False)
+    profiled = _profiled_sets(tables)
     altered, _ = _altered_sets(tables)
     out = {}
     for pref, studies in PREFERENCES.items():
@@ -410,7 +409,7 @@ def oracle_profiled_counts(tables) -> dict[tuple, tuple]:
     groups = defaultdict(lambda: [set(), set()])
     for sample, alt_type, panel, study, profile_id in tables["sample_to_gene_panel_derived"]:
         keys = [alt_type]
-        discrete = _counts_as_profiled(alt_type, profile_id, single_study=True)
+        discrete = _counts_as_profiled(alt_type, profile_id)
         if alt_type == "COPY_NUMBER_ALTERATION" and discrete:
             keys.append("COPY_NUMBER_ALTERATION_DISCRETE")
         if discrete:

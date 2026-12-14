@@ -197,6 +197,8 @@ Numerator and denominator both switch on the `alteration` parameter:
 | `deep_deletion`      | `variant_type='cna'` AND `cna_alteration = -2`  | `COPY_NUMBER_ALTERATION`                |
 | `structural_variant` | `variant_type='structural_variant'` AND `mutation_status != 'UNCALLED'` | `STRUCTURAL_VARIANT`                    |
 
+Only `DISCRETE` copy-number profiles count for amplification and deep deletion. Continuous log2 measurements alone cannot establish a zero frequency.
+
 For `alteration='mutation'` the result equals `gene_mutation_frequency_by_cancer_type` (which is kept as the cleaner shorthand for that case).
 
 ### Variant: top-N most-mutated genes in a cohort (`top_mutated_genes_in_cohort`)

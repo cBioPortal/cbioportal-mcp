@@ -55,11 +55,7 @@ _PROVENANCE = (
     "numerator: distinct samples with the alteration (off-panel calls, UNCALLED "
     "mutations and UNCALLED SVs excluded); denominator: distinct samples profiled for "
     "this gene (gene on the sample's panel, or WES = all genes)"
-)
-_STUDY_PROVENANCE = _PROVENANCE + "; CNA denominator: discrete CNA profiles only"
-_COHORT_PROVENANCE = _PROVENANCE + (
-    "; CNA denominator: every copy-number profile incl. log2, as "
-    "gene_alteration_frequency_by_cancer_type"
+    "; CNA denominator: discrete CNA profiles only"
 )
 
 
@@ -121,8 +117,8 @@ def _clamp_top_n(top_n) -> int:
     return max(1, min(int(top_n), MAX_TOP_N))
 
 
-def _study_profile_filter(profile_types, prefix: str = "") -> str:
-    """sample_to_gene_panel_derived rows that make a sample profiled, single-study rules.
+def _profile_filter(profile_types, prefix: str = "") -> str:
+    """sample_to_gene_panel_derived rows that make a sample profiled for alterations.
 
     Same as the {mutation,cna,sv}_*_coverage views: CNA rows count only for
     DISCRETE profiles (continuous log2 profiles share the alteration_type but
@@ -220,13 +216,13 @@ def build_alteration_frequency_live_sql(genes, studies) -> str:
             WHERE stgp.cancer_study_identifier IN {s}
               AND stgp.gene_panel_id != 'WES'
               AND ge.gene IN {g}
-              AND {_study_profile_filter(_PROFILE_TYPES["any"], "stgp.")}
+              AND {_profile_filter(_PROFILE_TYPES["any"], "stgp.")}
             UNION ALL
             SELECT sample_unique_id, alteration_type
             FROM sample_to_gene_panel_derived
             WHERE cancer_study_identifier IN {s}
               AND gene_panel_id = 'WES'
-              AND {_study_profile_filter(_PROFILE_TYPES["any"])}
+              AND {_profile_filter(_PROFILE_TYPES["any"])}
         )
         SELECT *
         FROM (
@@ -292,7 +288,7 @@ def build_top_altered_genes_live_sql(studies, alteration_type, top_n) -> str:
             FROM sample_to_gene_panel_derived
             WHERE cancer_study_identifier IN {s}
               AND gene_panel_id = 'WES'
-              AND {_study_profile_filter(types)}
+              AND {_profile_filter(types)}
         ),
         panel_profiled AS (
             SELECT ge.gene AS hugo_gene_symbol,
@@ -301,7 +297,7 @@ def build_top_altered_genes_live_sql(studies, alteration_type, top_n) -> str:
             JOIN gene_panel_to_gene_derived ge ON stgp.gene_panel_id = ge.gene_panel_id
             WHERE stgp.cancer_study_identifier IN {s}
               AND stgp.gene_panel_id != 'WES'
-              AND {_study_profile_filter(types, "stgp.")}
+              AND {_profile_filter(types, "stgp.")}
               AND stgp.sample_unique_id NOT IN (SELECT sample_unique_id FROM wes_samples)
               AND ge.gene IN (SELECT hugo_gene_symbol FROM altered)
             GROUP BY ge.gene
@@ -336,7 +332,7 @@ def build_frequency_by_cancer_type_live_sql(genes, alteration_type, preference, 
         return "SELECT * FROM (" + " UNION ALL ".join(parts) + ")" + order_limit
 
     g = _sql_list(genes)
-    types = _sql_list(_PROFILE_TYPES["any"])
+    types = _PROFILE_TYPES["any"]
     return f"""
         WITH
         valid_genes AS (
@@ -373,13 +369,13 @@ def build_frequency_by_cancer_type_live_sql(genes, alteration_type, preference, 
             JOIN gene_panel_to_gene_derived ge ON stgp.gene_panel_id = ge.gene_panel_id
             WHERE ge.gene IN (SELECT hugo_gene_symbol FROM valid_genes)
               AND stgp.gene_panel_id != 'WES'
-              AND stgp.alteration_type IN {types}
+              AND {_profile_filter(types, "stgp.")}
             UNION ALL
             SELECT w.sample_unique_id, w.cancer_study_identifier, x.hugo_gene_symbol
             FROM sample_to_gene_panel_derived w
             CROSS JOIN valid_genes x
             WHERE w.gene_panel_id = 'WES'
-              AND w.alteration_type IN {types}
+              AND {_profile_filter(types, "w.")}
         ),
         profiled AS (
             SELECT sct.cancer_type AS cancer_type, p.hugo_gene_symbol AS hugo_gene_symbol,
@@ -426,13 +422,13 @@ def build_profiled_counts_live_sql(studies) -> str:
                    sample_unique_id, gene_panel_id
             FROM sample_to_gene_panel_derived
             WHERE cancer_study_identifier IN {s}
-              AND {_study_profile_filter(("COPY_NUMBER_ALTERATION",))}
+              AND {_profile_filter(("COPY_NUMBER_ALTERATION",))}
             UNION ALL
             SELECT cancer_study_identifier, 'ANY_MUT_CNA_SV' AS profile_type,
                    sample_unique_id, gene_panel_id
             FROM sample_to_gene_panel_derived
             WHERE cancer_study_identifier IN {s}
-              AND {_study_profile_filter(_PROFILE_TYPES["any"])}
+              AND {_profile_filter(_PROFILE_TYPES["any"])}
         ),
         sample_patient AS (
             SELECT sample_unique_id, patient_unique_id
@@ -523,7 +519,7 @@ def get_alteration_frequency(gene: str, study_id: str, alteration_type: str = "a
                 continue  # breakdown under 'any' lists only types that occur
             out.append(_frequency_row(t, altered, row.get(_profiled_key(t), 0)))
         result["rows"] = out
-        result["provenance"] = _STUDY_PROVENANCE
+        result["provenance"] = _PROVENANCE
         return _finish(result, {"source": "live"}, FREQUENCY_COLUMNS)
     except Exception as e:
         logger.error(f"get_alteration_frequency: {e}")
@@ -568,7 +564,7 @@ def get_top_altered_genes(
                 }
                 for r in rows
             ],
-            "provenance": _STUDY_PROVENANCE,
+            "provenance": _PROVENANCE,
         }
         if not rows:
             result["note"] = (
@@ -594,9 +590,8 @@ def get_top_altered_genes(
     Cancer types need >= 50 profiled samples (same rule as the recipe views).
     Include qualifying types with zero alterations; unknown genes return no rows.
     Rows sorted by frequency_pct desc: cancer_type, altered_samples,
-    profiled_samples, frequency_pct. CNA denominators here count every
-    copy-number profile (incl. log2), as gene_alteration_frequency_by_cancer_type,
-    so they can exceed get_alteration_frequency's discrete-only ones.
+    profiled_samples, frequency_pct. Only discrete CNA profiles count toward
+    amplification and deep deletion coverage, including for 'any'.
     """
 )
 @server.run_off_event_loop
@@ -631,7 +626,7 @@ def get_gene_frequency_by_cancer_type(
                 }
                 for r in rows
             ],
-            "provenance": _COHORT_PROVENANCE + f"; cancer types with < {MIN_PROFILED_SAMPLES} "
+            "provenance": _PROVENANCE + f"; cancer types with < {MIN_PROFILED_SAMPLES} "
             "profiled samples omitted",
         }
         if not rows:

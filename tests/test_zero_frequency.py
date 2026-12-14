@@ -113,6 +113,19 @@ def _fixture():
                             off_panel,
                         )
                     )
+    # Continuous measurements alone must neither dilute an existing group
+    # nor lift a 49-sample group past the threshold. Cover panel and WES.
+    tables["genetic_profile"].append((4, "log2", 1, "COPY_NUMBER_ALTERATION", "LOG2-VALUE"))
+    groups = ["Boundary", "Below minimum"] + ["Continuous only"] * 50
+    for i, group in enumerate(groups):
+        sid = f"log{i}"
+        tables["sample_derived"].append((sid, sid, "zero_study"))
+        tables["clinical_data_derived"].append(
+            (5000 + i, sid, sid, "CANCER_TYPE", group, "zero_study", "sample")
+        )
+        tables["sample_to_gene_panel_derived"].append(
+            (sid, "COPY_NUMBER_ALTERATION", "TEST_PANEL" if i % 2 else "WES", "zero_study", "log2")
+        )
     return tables
 
 

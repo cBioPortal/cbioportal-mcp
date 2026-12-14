@@ -155,9 +155,9 @@ def test_cross_study_live_sql_reuses_the_recipe_view():
 
 
 def test_cross_study_any_keeps_the_recipe_cna_rule_and_drops_uncalled_svs():
-    """Every CNA profile counts (as the recipe view); UNCALLED SVs never do."""
+    """Only discrete CNA profiles count. UNCALLED SVs never do."""
     sql = _norm(domain_tools.build_frequency_by_cancer_type_live_sql(("TP53",), "any", "p", 10))
-    assert "DISCRETE" not in sql
+    assert sql.count("datatype = 'DISCRETE'") == 2
     assert "(variant_type = 'structural_variant' AND mutation_status != 'UNCALLED')" in sql
     assert "(variant_type = 'structural_variant')" not in sql
     assert "profiled_samples >= 50" in sql
@@ -369,9 +369,9 @@ def test_profiled_counts_description_is_not_a_gene_denominator():
     assert "case-list counts" in description
 
 
-def test_cross_study_description_discloses_broader_cna_denominator():
+def test_cross_study_description_discloses_discrete_cna_denominator():
     tool = asyncio.run(server.mcp.get_tools())["get_gene_frequency_by_cancer_type"]
-    assert "incl. log2" in _norm(tool.description)
+    assert "discrete CNA profiles" in _norm(tool.description)
 
 
 # --- sql/4 recipe hygiene -------------------------------------------------------
