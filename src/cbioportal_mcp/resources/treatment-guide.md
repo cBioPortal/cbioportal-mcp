@@ -154,7 +154,23 @@ Example: MSK-CHORD has detailed treatment data including:
 - Investigational drug flags
 - Prior medications tracking
 
-Most TCGA studies have limited or no treatment data.
+For TCGA cohorts, use the PanCancer Atlas version: 31 `*_tcga_pan_can_atlas_2018` studies have treatment events. The Firehose Legacy and `*_tcga_gdc` versions of the same cohorts have none, so a GDC study without treatments does not mean the cohort has none.
+
+## Treatment Response
+
+Response (RECIST, clinical benefit, responder status) is usually a **clinical attribute**, not a treatment event, and nearly every study names it differently: `RESPONSE`, `RESPONDER`, `CLINICAL_BENEFIT`, `DURABLE_CLINICAL_BENEFIT`, `TREATMENT_BEST_RESPONSE`, `RECIST_RESPONSE`, `BEST_RESPONSE`, `BR`, `DCR`, `BOR`. Search the display name and description as well as the id; in `mel_dfci_2019` the id is just `BR`:
+
+```sql
+SELECT attr_id, display_name, description, patient_attribute
+FROM clinical_attribute_meta
+WHERE cancer_study_identifier = 'mel_dfci_2019'
+  AND match(lower(concat(attr_id, ' ', display_name, ' ', description)), 'respon|recist|benefit');
+-- includes BR: Best Radiographic Response (RECIST 1.1), 144 patients
+```
+
+- Before saying a study has no response data, list all its attributes (`SELECT attr_id, display_name FROM clinical_attribute_meta WHERE cancer_study_identifier = '...'`) and read them. An empty result from a name pattern is not enough.
+- Some immunotherapy cohorts also have an iAtlas copy with standardized `RESPONSE`, `RESPONDER` and `CLINICAL_BENEFIT` (e.g. `mel_iatlas_liu_2019` for `mel_dfci_2019`). `TIDE_RESPONDER` is a prediction from expression, not an observed response.
+- Report patients per response category. Whether a marker differs between responders and non-responders needs a test: hand off as described in `cbioportal://statistical-tests-guide`.
 
 ## Important Caveats
 
@@ -207,6 +223,6 @@ ORDER BY category, patients DESC;
 
 1. **Event type casing**: Some studies use `Treatment`, others use `TREATMENT`. `treatment_event_agents` already covers both; on `clinical_event_derived` / `clinical_event_data_derived` query for both
 2. **Date interpretation**: start_date/stop_date are typically days from diagnosis
-3. **Not all studies have treatment data**: TCGA studies often lack detailed treatment info
+3. **Not all studies have treatment data**: for TCGA, only the PanCancer Atlas versions do (plus `nsclc_tcga_broad_2016`)
 4. **Key availability varies**: Always discover available keys before assuming data exists
 5. **Patient vs event counts**: One patient can have many treatment events; use COUNT(DISTINCT patient_unique_id) for patient counts
