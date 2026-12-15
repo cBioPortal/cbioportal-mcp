@@ -15,7 +15,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from datetime import datetime, timezone
 
 import pytest
 
@@ -219,11 +218,14 @@ def server():
                 time.sleep(1)
         _load_fixture(srv)
         srv.admin.command(f"CREATE USER {USER} IDENTIFIED BY 'pw' DEFAULT DATABASE {DB}")
-        sqlgen.apply(srv.admin, PARAMS, log=lambda *_: None)
+        srv.admin.command(
+            f"CREATE TABLE {DB}.authorities (email String, authority String) "
+            "ENGINE=MergeTree ORDER BY email"
+        )
         srv.admin.insert(
-            f"{DB}.user_study_manual",
+            f"{DB}.authorities",
             [
-                [email, study, datetime(2099, 1, 1, tzinfo=timezone.utc)]
+                [email, f"cbioportal:{study}"]
                 for email, studies in (
                     ("ab@example.org", ["A", "B"]),
                     ("b@example.org", ["B"]),
@@ -231,8 +233,9 @@ def server():
                 )
                 for study in studies
             ],
-            column_names=["email", "grant_key", "valid_until"],
+            column_names=["email", "authority"],
         )
+        sqlgen.apply(srv.admin, PARAMS, log=lambda *_: None)
         srv.admin.command(f"SYSTEM REFRESH VIEW {DB}.user_study")
         srv.admin.command(f"SYSTEM WAIT VIEW {DB}.user_study")
         assert srv.admin.query(

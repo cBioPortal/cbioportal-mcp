@@ -1,15 +1,15 @@
 # Setting up study filtering (private portals)
 
-Steps to run with `CBIOPORTAL_MCP_STUDY_FILTERING=on`: each user sees the public studies plus the studies granted to their email. Public portals don't need this; they run with filtering `off` (see [access-control.md](access-control.md)). How the row policies work: [study-filtering-design.md](study-filtering-design.md).
+Steps to run with `CBIOPORTAL_MCP_STUDY_FILTERING=on`: each user sees the public studies plus the studies granted to their portal username. Public portals don't need this; they run with filtering `off` (see [access-control.md](access-control.md)). How the row policies work: [study-filtering-design.md](study-filtering-design.md).
 
-Emails below are placeholders. Real emails go only in the grant table, never in this repository or in committed env files.
+Usernames and emails below are placeholders. Real ones go only in the grant table, never in this repository or in committed env files.
 
 ## 1. Prerequisites
 
 - **ClickHouse 24.10 or later**, with `custom_settings_prefixes` including `SQL_` (the default, also on Cloud). Tested on 25.8, 26.6 and Cloud 26.6.1.
 - **A dedicated ClickHouse user for the MCP** that can change settings per query: no read-only settings profile. The MCP sends `readonly=1` itself on every query; grants (step 3) keep the user read-only.
 - **An admin ClickHouse user** that can create roles, row policies, users and tables in the protected database. Use it only for steps 2 and 4.
-- **Login**: Google OAuth and/or the LibreChat bridge ([access-control.md](access-control.md#login)).
+- **A cBioPortal with `dat.method=uuid`** whose grants are in its `authorities` table. Users sign in with its data access token (`x-auth-token`); only this route reaches private studies. Google OAuth and the LibreChat bridge can run alongside for public studies ([access-control.md](access-control.md#login)).
 
 ## 2. Apply the row policies
 
@@ -21,24 +21,28 @@ export CLICKHOUSE_ADMIN_USER=... CLICKHOUSE_ADMIN_PASSWORD=...
 
 # Role
 uv run python -m cbioportal_mcp.study_authz apply --database <protected_db> \
-    --public-group <PUBLIC_GROUP> --app-name <app_name>
+    --public-group <PUBLIC_GROUP> --app-name <app_name> --study-availability <on|off>
 CBIOPORTAL_MCP_RESTRICTED_PASSWORD=... uv run python -m cbioportal_mcp.study_authz \
     user-sql --user <mcp_user> --database <protected_db> --apply
 uv run python -m cbioportal_mcp.study_authz check --database <protected_db>
 
 # ...or an existing user
 uv run python -m cbioportal_mcp.study_authz apply --database <protected_db> \
-    --public-group <PUBLIC_GROUP> --app-name <app_name> --policy-user <mcp_user>
+    --public-group <PUBLIC_GROUP> --app-name <app_name> --study-availability <on|off> \
+    --policy-user <mcp_user>
 uv run python -m cbioportal_mcp.study_authz check --database <protected_db> --target <mcp_user>
 ```
 
 - `--public-group`: cBioPortal's `always_show_study_group`. A study is public when one of its `groups` entries equals it exactly (case-insensitive, spaces count).
-- `--app-name`: cBioPortal's `app.name`, kept for future token-based grants.
+- `--app-name`: cBioPortal's `app.name`. Only `<app>:<key>` authorities grant anything, as with cBioPortal's default `filter_groups_by_appname` (`false` is not supported).
+- `--study-availability`: cBioPortal's `study_availability.enabled`. `on` hides studies whose `status` is set and not 1, up to one refresh later than the portal ([design](study-filtering-design.md#study-availability)).
 - `render` (same flags as `apply`) prints the SQL instead of running it.
 - `apply` refuses a database that has row policies it didn't create, and won't move its policies to another role or user. Re-applying is safe. Run `check` after every `apply`, and let only one person administer row policies at a time.
 - The tool refuses database names containing `public` (so it can't touch the public clone) unless you pass `--allow-public-database-name`.
 
-**Databases set up before the `user_study` view** (a `user_study` table plus a `user_study_refresh` view) are refused by `apply`, `check` and the server. Migrate the copy that serves no traffic with `apply --migrate` (same flags): it rebuilds `user_study`, keeps the manual grants and waits for the first refresh. Then `check`, restart the MCP and switch traffic.
+**Databases set up before the `user_study` view** (a `user_study` table plus a `user_study_refresh` view) are refused by `apply`, `check` and the server. Migrate the copy that serves no traffic with `apply --migrate` (same flags): it rebuilds `user_study`, leaves `authorities` alone and waits for the first refresh. Then `check`, restart the MCP and switch traffic.
+
+**Databases with a leftover `user_study_manual`** fail `check`. Move its grants into `authorities` and drop it first ([design](study-filtering-design.md#leftover-user_study_manual)).
 
 ## 3. Grants for the MCP user
 
@@ -60,21 +64,21 @@ Anything more disables study data at startup:
 
 ## 4. Grant studies to users
 
-The policies read `user_study`, a view that rebuilds itself every 5 minutes from the public studies and from `user_study_manual`, which you maintain:
+The policies read `user_study`, a view that rebuilds itself every 5 minutes from the public studies and from cBioPortal's `authorities` table, keyed by the portal username. Maintain it as for the portal; the portal reads the same rows:
 
 ```sql
-INSERT INTO <protected_db>.user_study_manual (email, grant_key, valid_until, note)
-VALUES ('tester-a@example.org', 'TEAM_A', '2027-01-01 00:00:00', 'ticket-123');
+INSERT INTO <protected_db>.authorities (email, authority)
+VALUES ('tester-a@example.org', 'cbioportal:TEAM_A');
 
 -- revoke
-DELETE FROM <protected_db>.user_study_manual
-WHERE email = 'tester-a@example.org' AND grant_key = 'TEAM_A';
+DELETE FROM <protected_db>.authorities
+WHERE email = 'tester-a@example.org' AND authority = 'cbioportal:TEAM_A';
 
 -- optional: apply now instead of at the next refresh
 SYSTEM REFRESH VIEW <protected_db>.user_study;
 ```
 
-`grant_key` is a study id, a whole `groups` entry, or `ALL` / `ALL_TCGA` / `ALL_NCI_TARGET`. Emails are compared lower-cased. Grant changes need no MCP restart. If the refresh stops, private grants expire after 15 minutes (`--private-grace-minutes`) and only public studies stay visible; `check` reports a failing refresh.
+The key after `<app>:` is a study id, a whole `groups` entry, or `ALL` / `ALL_TCGA` / `ALL_NCI_TARGET`. Usernames are compared lower-cased. Grant changes need no MCP restart. If the refresh stops, private grants expire after 15 minutes (`--private-grace-minutes`) and only public studies stay visible; `check` reports a failing refresh.
 
 ## 5. Configure and start the MCP
 
@@ -88,9 +92,12 @@ export CBIOPORTAL_MCP_PUBLIC_DB_CHECK=enforce
 export CBIOPORTAL_MCP_AUTH_TEST_USERS=
 export CBIOPORTAL_MCP_STUDY_FILTERING_PUBLIC_DATABASES=''
 
-# Login: Google OAuth and/or the LibreChat bridge
-export CBIOPORTAL_MCP_GOOGLE_CLIENT_ID=... CBIOPORTAL_MCP_GOOGLE_CLIENT_SECRET=...
-export CBIOPORTAL_MCP_GOOGLE_BASE_URL=https://<this-server>
+# Login: the caller's portal token (x-auth-token)
+export CBIOPORTAL_MCP_PORTAL_URL=https://<portal>   # the portal users open, with its context path, if any
+# export CBIOPORTAL_MCP_PORTAL_API_URL=http://cbioportal:8080/cbioportal   # if the server reaches it at another address
+# Optional, public studies only: Google OAuth and/or the LibreChat bridge
+# export CBIOPORTAL_MCP_GOOGLE_CLIENT_ID=... CBIOPORTAL_MCP_GOOGLE_CLIENT_SECRET=...
+# export CBIOPORTAL_MCP_GOOGLE_BASE_URL=https://<this-server>
 # export CBIOPORTAL_MCP_BRIDGE_SECRET=...
 ```
 
@@ -123,11 +130,11 @@ SETTINGS SQL_cbio_user = '';
 -- The grant tables leak nothing
 SELECT DISTINCT email FROM <protected_db>.user_study
 SETTINGS SQL_cbio_user = 'tester-a@example.org';   -- '' and tester-a only
-SELECT count() FROM <protected_db>.user_study_manual
+SELECT count() FROM <protected_db>.authorities
 SETTINGS SQL_cbio_user = 'tester-a@example.org';   -- 0
 ```
 
-Then through the MCP, signed in as a granted and an ungranted user: `list_studies` and raw SQL show the same split, `get_study_guide` on a gated study fails for the ungranted user, and SQL that sets or reads `SQL_cbio_user` is rejected.
+Then through the MCP, with a granted and an ungranted user's portal token: `list_studies` and raw SQL show the same split, `get_study_guide` on a gated study fails for the ungranted user, and SQL that sets or reads `SQL_cbio_user` is rejected.
 
 ## 7. Rollback
 
@@ -150,10 +157,10 @@ Then through the MCP, signed in as a granted and an ungranted user: `list_studie
    WHERE database = '<protected_db>' AND startsWith(short_name, 'cbioportal_mcp_')
    ORDER BY table = '' FORMAT TSVRaw;
    ```
-   Optionally drop `user_study`, `user_study_manual` and the role.
+   Optionally drop `user_study` and the role (`authorities` belongs to the portal).
 
 ## Known limits
 
-- **Checks run at startup only.** Restart the MCP after any grant, role, policy or schema change. (Changes to `user_study_manual` don't need a restart.)
+- **Checks run at startup only.** Restart the MCP after any grant, role, policy or schema change. (Grant changes in `authorities` don't need a restart.)
 - **Renamed copies can slip past the audit.** Other databases are recognised as study data by table and column names; a copy that renames both is not detected. The safest setup is an MCP user that reads only the protected database.
-- **Only manual grants exist today.** Token-based (JWT/Keycloak) grants are designed but not built ([study-filtering-design.md](study-filtering-design.md#future-per-email-jwt-source)).
+- **Only portals that keep grants in `authorities`, with `dat.method=uuid`.** Portals whose authorities come from the IdP (OIDC login without `authorization=true`, `dat.method=oauth2`) or that set `filter_groups_by_appname=false` are not supported.

@@ -11,7 +11,7 @@ the study row policies of its database. Using that same connection:
    ``coverage.evaluate`` (the admin ``check``) then runs over exactly the
    policies that apply to the user and its enabled roles, so every study
    table, reference table and view needs its own policy, ``user_study`` has
-   only the identity predicate and the denied tables (``user_study_manual``,
+   only the identity predicate and the denied tables (``authorities``,
    ``user_study``'s inner tables...) have none. ``user_study`` must be a
    refreshable materialized view without TO/APPEND; no other materialized
    view, dictionary, LiveView or WindowView is accepted under any name,
@@ -44,7 +44,7 @@ from dataclasses import dataclass
 
 from cbioportal_mcp.redaction import describe_error, redact  # noqa: F401 (re-exported)
 from cbioportal_mcp.study_authz.catalog import (
-    USER_STUDY_MANUAL_TABLE,
+    AUTHORITIES_TABLE,
     USER_STUDY_TABLE,
 )
 from cbioportal_mcp.study_authz.coverage import (
@@ -330,9 +330,9 @@ def _check(
             "probe user_study",
             lambda: s.scalar(f"SELECT count() FROM {db}.`{USER_STUDY_TABLE}` WHERE email != ''"),
         )
-        manual = step(
-            "probe user_study_manual",
-            lambda: s.scalar(f"SELECT count() FROM {db}.`{USER_STUDY_MANUAL_TABLE}`"),
+        grants = step(
+            "probe authorities",
+            lambda: s.scalar(f"SELECT count() FROM {db}.`{AUTHORITIES_TABLE}`"),
         )
         if int(visible) != int(public):
             reasons.append(
@@ -356,8 +356,8 @@ def _check(
             reasons.append("an unknown caller's study identifiers differ from public studies")
         if int(others):
             reasons.append(f"{USER_STUDY_TABLE}: an unknown caller sees other callers' rows")
-        if int(manual):
-            reasons.append(f"{USER_STUDY_MANUAL_TABLE}: readable by the runtime user")
+        if int(grants):
+            reasons.append(f"{AUTHORITIES_TABLE}: readable by the runtime user")
 
     if reasons:
         shown_reasons = []

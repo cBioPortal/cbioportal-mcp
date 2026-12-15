@@ -4,8 +4,9 @@ Copies only the chosen studies' rows of every study-scoped table (using the
 same catalog FK paths as the policies), copies reference tables whole,
 recreates the catalog views, rewrites ``cancer_study.groups`` so gated
 studies carry a private group and the rest the public group, applies the
-study-authz SQL, and seeds ``user_study_manual``. Auth tables (users,
-authorities, ...) are never copied. See docs/study-filtering-design.md for usage.
+study-authz SQL, and seeds a fresh ``authorities`` table with the given
+grants. Auth tables (users, authorities, ...) are never copied. See
+docs/study-filtering-design.md for usage.
 """
 
 from __future__ import annotations
@@ -13,14 +14,12 @@ from __future__ import annotations
 import csv
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from cbioportal_mcp.study_authz.catalog import (
     STUDY_AGNOSTIC_REFERENCE_TABLES,
     STUDY_SCOPED_TABLE_PATHS,
     STUDY_SCOPED_VIEWS,
-    USER_STUDY_MANUAL_TABLE,
     USER_STUDY_TABLE,
 )
 from cbioportal_mcp.study_authz.groups import NAME_RE, validate_name
@@ -34,36 +33,24 @@ from cbioportal_mcp.study_authz.sqlgen import (
 )
 
 MARKER = "study-authz test database (make-test-db)"
-DEFAULT_GRANT_DAYS = 7
 
 
 @dataclass(frozen=True)
 class Grant:
     email: str
     grant_key: str
-    valid_until: datetime
 
 
-def read_grants_csv(path: Path, now: datetime | None = None) -> list[Grant]:
-    """CSV with a header: email,grant_key[,valid_until] (ISO 8601, UTC if no offset).
-
-    A missing/empty valid_until means now + DEFAULT_GRANT_DAYS days.
-    """
-    now = now or datetime.now(timezone.utc)
+def read_grants_csv(path: Path) -> list[Grant]:
+    """CSV with a header: email,grant_key. email is the portal username."""
     grants = []
     with path.open(newline="", encoding="utf-8") as fh:
         for line, row in enumerate(csv.DictReader(fh), start=2):
             email = (row.get("email") or "").strip().lower()
             key = (row.get("grant_key") or "").strip()
-            if "@" not in email or not NAME_RE.fullmatch(key):
+            if not email or not NAME_RE.fullmatch(key):
                 raise ValueError(f"{path}:{line}: need an email and a grant_key ({row})")
-            raw = (row.get("valid_until") or "").strip()
-            if raw:
-                until = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-                until = until if until.tzinfo else until.replace(tzinfo=timezone.utc)
-            else:
-                until = now + timedelta(days=DEFAULT_GRANT_DAYS)
-            grants.append(Grant(email, key, until))
+            grants.append(Grant(email, key))
     return grants
 
 
@@ -171,15 +158,21 @@ def make_test_db(
         client.command(_rewrite_view(create_query, source, target))
         log(f"view   {name}")
 
-    apply(client, params, log=log)
+    # cBioPortal's schema; filled only with the given grants.
+    client.command(
+        f"CREATE TABLE {tgt}.authorities (`email` String, `authority` String) "
+        "ENGINE = MergeTree ORDER BY (email)"
+    )
     if grants:
+        prefix = f"{params.app_name}:"
         client.insert(
-            USER_STUDY_MANUAL_TABLE,
-            [[g.email, g.grant_key, g.valid_until, "make-test-db"] for g in grants],
+            "authorities",
+            [[g.email, prefix + g.grant_key] for g in grants],
             database=target,
-            column_names=["email", "grant_key", "valid_until", "note"],
+            column_names=["email", "authority"],
         )
+    apply(client, params, log=log)
     client.command(f"SYSTEM REFRESH VIEW {tgt}.{USER_STUDY_TABLE}")
     client.command(f"SYSTEM WAIT VIEW {tgt}.{USER_STUDY_TABLE}")
-    log(f"seeded {len(grants)} manual grants; user_study refreshed")
+    log(f"seeded {len(grants)} authorities; user_study refreshed")
     return counts

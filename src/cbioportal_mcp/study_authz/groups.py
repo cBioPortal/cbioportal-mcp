@@ -1,9 +1,8 @@
 """cBioPortal's study-access matching rules, as a Python reference.
 
-The SQL in ``templates/0-user-study.sql.tmpl`` implements the same rules; the
-live tests check the two against each other. ``normalize_authority`` is not
-used by the SQL yet: it is the rule the future per-email (JWT) source must
-apply to IdP claims before writing grant keys (docs/study-filtering-design.md).
+The SQL in ``templates/user-study-query.sql.tmpl`` implements the same rules,
+reading cBioPortal's ``authorities`` table; the live tests check the two
+against each other.
 
 Rules, from cBioPortal's ``CancerStudyPermissionEvaluator``:
 

@@ -7,7 +7,6 @@ tests/test_study_authz_live.py.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -101,10 +100,10 @@ def test_render_fills_every_placeholder_and_statements_split():
     user_study = files["0-user-study.sql.tmpl"]
     assert "user_study_refresh" not in sqlgen.statements(user_study)[0]
     assert "upperUTF8('PUBLIC')" in user_study and "app_name=cbioportal" in user_study
+    assert "upperUTF8('cbioportal:')" in user_study
     assert "REFRESH EVERY 5 MINUTE" in user_study and "toIntervalMinute(15)" in user_study
     stmts = sqlgen.statements(user_study)
     assert [" ".join(s.split()[:6]) for s in stmts] == [
-        "CREATE TABLE IF NOT EXISTS `cbio_green`.user_study_manual",
         "CREATE MATERIALIZED VIEW IF NOT EXISTS",
         "ALTER TABLE `cbio_green`.user_study MODIFY QUERY WITH",
         "ALTER TABLE `cbio_green`.user_study MODIFY REFRESH EVERY",
@@ -115,7 +114,7 @@ def test_render_fills_every_placeholder_and_statements_split():
     ]
     # Nothing drops user_study or recreates it: re-apply keeps the snapshot.
     assert not any(re.match(r"(DROP|CREATE OR REPLACE)\b", s) for s in stmts)
-    create, modify = stmts[1], stmts[2]
+    create, modify = stmts[0], stmts[1]
     assert create.startswith("CREATE MATERIALIZED VIEW IF NOT EXISTS `cbio_green`.user_study\n")
     # Refreshable, implicit inner table (no TO), not APPEND, definer kept.
     head = create.split("\nAS\n", 1)[0]
@@ -125,7 +124,7 @@ def test_render_fills_every_placeholder_and_statements_split():
     assert user_study_shape_error("MaterializedView", create) is None
     # The CREATE and the re-apply ALTER run the very same query.
     assert create.split("\nAS\n", 1)[1] == modify.split("MODIFY QUERY\n", 1)[1]
-    assert "FROM `cbio_green`.user_study_manual" in modify
+    assert "FROM `cbio_green`.authorities" in modify and "user_study_manual" not in user_study
     policies = sqlgen.statements(files["1-row-policies.sql.tmpl"])
     assert sum(s.startswith("CREATE ROW POLICY") for s in policies) == 2 + 1 + 47 + 17 + 21
 
@@ -439,10 +438,10 @@ def test_apply_migrate_drops_previous_layout_then_creates_the_view():
         "DROP TABLE IF EXISTS `cbio_green`.user_study SYNC",
         sqlgen.statements(dict(sqlgen.rendered_files(PARAMS))["0-user-study.sql.tmpl"])[0],
     ]
-    assert client.commands[3].startswith("CREATE MATERIALIZED VIEW IF NOT EXISTS")
+    assert client.commands[2].startswith("CREATE MATERIALIZED VIEW IF NOT EXISTS")
     assert "SYSTEM WAIT VIEW `cbio_green`.user_study" in client.commands
     dropped = [c for c in client.commands if c.startswith("DROP")]
-    assert len(dropped) == 2 and not any("user_study_manual" in c for c in dropped)
+    assert len(dropped) == 2 and not any("authorities" in c for c in dropped)
 
 
 @pytest.mark.parametrize("migrate", [False, True])
@@ -460,6 +459,7 @@ def test_apply_cli_refusal_is_one_line(monkeypatch, capsys):
     client = _ApplyClient(dict(_LEGACY))
     monkeypatch.setattr(cli, "_client", lambda: client)
     args = ["apply", "--database", "cbio_green", "--public-group", "P", "--app-name", "a"]
+    args += ["--study-availability", "off"]
     with pytest.raises(SystemExit, match="^error: refusing .*--migrate"):
         cli.main(args)
     assert client.commands == []
@@ -529,7 +529,7 @@ def test_coverage_accepts_the_generated_shape():
 
 
 def test_coverage_accepts_the_rendered_template_shape():
-    stmt = sqlgen.statements(dict(sqlgen.rendered_files(PARAMS))["0-user-study.sql.tmpl"])[1]
+    stmt = sqlgen.statements(dict(sqlgen.rendered_files(PARAMS))["0-user-study.sql.tmpl"])[0]
     objects, policies = _good_objects_and_policies()
     objects["user_study"] = ("MaterializedView", stmt)
     assert _evaluate(objects, policies).ok
@@ -661,16 +661,12 @@ def test_coverage_fails_on_unclassified():
 
 def test_grants_csv(tmp_path):
     path = tmp_path / "grants.csv"
-    path.write_text(
-        "email,grant_key,valid_until\n"
-        "Ann@Example.org,TEAM_A,2030-01-01T00:00:00Z\n"
-        "ben@example.org,study_b,\n"
-    )
-    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    grants = read_grants_csv(path, now=now)
-    assert grants[0].email == "ann@example.org"
-    assert grants[0].valid_until == datetime(2030, 1, 1, tzinfo=timezone.utc)
-    assert grants[1].valid_until == datetime(2026, 1, 8, tzinfo=timezone.utc)
+    path.write_text("email,grant_key\nAnn@Example.org,TEAM_A\njdoe123,study_b\n")
+    grants = read_grants_csv(path)
+    assert [(g.email, g.grant_key) for g in grants] == [
+        ("ann@example.org", "TEAM_A"),
+        ("jdoe123", "study_b"),  # a portal username need not be an email
+    ]
     path.write_text("email,grant_key\n,TEAM_A\n")
     with pytest.raises(ValueError):
         read_grants_csv(path)
@@ -696,6 +692,8 @@ def test_cli_refuses_public_looking_database(capsys):
                 "PUBLIC",
                 "--app-name",
                 "cbioportal",
+                "--study-availability",
+                "on",
             ]
         )
     assert (
@@ -708,11 +706,36 @@ def test_cli_refuses_public_looking_database(capsys):
                 "PUBLIC",
                 "--app-name",
                 "cbioportal",
+                "--study-availability",
+                "on",
             ]
         )
         == 0
     )
     assert "`cbio_restricted_blue`.user_study" in capsys.readouterr().out
+
+
+def test_cli_requires_study_availability(capsys):
+    from cbioportal_mcp.study_authz.__main__ import main
+
+    with pytest.raises(SystemExit) as exc:
+        main(["render", "--database", "db", "--public-group", "PUBLIC", "--app-name", "cbioportal"])
+    assert exc.value.code == 2 and "--study-availability" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_study_availability_filters_both_sources_only_when_on(on):
+    params = sqlgen.Params(
+        database="db", public_group="PUBLIC", app_name="cbioportal", study_availability=on
+    )
+    user_study = dict(sqlgen.rendered_files(params))["0-user-study.sql.tmpl"]
+    sql = "\n".join(sqlgen.statements(user_study))
+    assert f"study_availability={'on' if on else 'off'}" in sql
+    # The CREATE and the re-apply ALTER both carry it; off never reads status.
+    assert sql.count("ifNull(status, 1) = 1") == (2 if on else 0)
+    assert ("status" in sql.replace("study_availability", "")) == on
+    with pytest.raises(ValueError, match="study_availability"):
+        sqlgen.Params(database="db", public_group="P", app_name="a", study_availability="on")
 
 
 def test_nothing_under_sql_dir_or_apply_sql_references_study_authz():
@@ -748,7 +771,7 @@ def test_policy_target_user_attaches_every_policy_to_that_user():
     identity = next(s for s in created if "cbioportal_mcp_identity_user_study" in s)
     assert sqlgen.USER_STUDY_MATCH in identity and identity.endswith("TO `llm_user`")
     on_tables = {re.search(r"\bON `authz_e2e_test`\.(\S+)", s).group(1) for s in created}
-    assert "user_study_manual" not in on_tables  # denied by the default-deny
+    assert "authorities" not in on_tables  # denied by the default-deny
 
 
 def test_policy_target_validated_and_cli_flags_exclusive():
@@ -924,7 +947,7 @@ _BYPASS_CREATES = {
 @pytest.mark.parametrize("name", sorted(catalog.DENIED_TABLES))
 def test_denied_names_refuse_policy_bypassing_engines(name, engine):
     # A denied name only means "no policy"; it must not admit an engine that
-    # bypasses row policies (an MV/dictionary at user_study_manual, users...).
+    # bypasses row policies (an MV/dictionary at authorities, users...).
     objects, policies = _good_objects_and_policies()
     objects[name] = (engine, _BYPASS_CREATES[engine])
     report = _evaluate(objects, policies)

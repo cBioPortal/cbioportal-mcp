@@ -49,6 +49,7 @@ def _params(args) -> sqlgen.Params:
             database=args.database,
             public_group=args.public_group,
             app_name=args.app_name,
+            study_availability=args.study_availability == "on",
             refresh_minutes=args.refresh_minutes,
             private_grace_minutes=args.private_grace_minutes,
             policy_target=args.policy_user or args.policy_role,
@@ -62,6 +63,12 @@ def _add_params(p: argparse.ArgumentParser) -> None:
     p.add_argument("--database", required=True, help="target (blue/green) database")
     p.add_argument("--public-group", required=True, help="cBioPortal always_show_study_group")
     p.add_argument("--app-name", required=True, help="cBioPortal app.name")
+    p.add_argument(
+        "--study-availability",
+        required=True,
+        choices=("on", "off"),
+        help="cBioPortal study_availability.enabled: on leaves out unavailable studies",
+    )
     p.add_argument("--refresh-minutes", type=int, default=5)
     p.add_argument("--private-grace-minutes", type=int, default=15)
     p.add_argument("--allow-public-database-name", action="store_true")
@@ -186,7 +193,7 @@ def main(argv=None) -> int:
         "--migrate",
         action="store_true",
         help="replace the previous user_study layout (plain table + user_study_refresh): "
-        "drops both, keeps user_study_manual; filtered queries fail until user_study's "
+        "drops both, keeps the grant tables; filtered queries fail until user_study's "
         "first refresh, so run it only on a copy that serves no traffic",
     )
     p.set_defaults(func=cmd_apply)
@@ -238,7 +245,10 @@ def main(argv=None) -> int:
         metavar="STUDY",
         help="study to keep public; repeatable",
     )
-    p.add_argument("--grants-csv", help="CSV email,grant_key[,valid_until] for user_study_manual")
+    p.add_argument(
+        "--grants-csv",
+        help="CSV email,grant_key; written to the test database's authorities as <app-name>:<key>",
+    )
     p.add_argument(
         "--replace",
         action="store_true",

@@ -56,7 +56,7 @@ class FakeClickHouse:
         }
     )  # role -> its SHOW GRANTS lines
     counts: dict = field(
-        default_factory=lambda: {"visible": 2, "public": 2, "others": 0, "manual": 0}
+        default_factory=lambda: {"visible": 2, "public": 2, "others": 0, "grants": 0}
     )
     accept_custom_setting: bool = True
     can_read_policies: bool = True
@@ -75,7 +75,7 @@ class FakeClickHouse:
                 "gene": "MergeTree",
                 "user_study": "MaterializedView",
                 f".inner_id.{USER_STUDY_UUID}": "MergeTree",
-                "user_study_manual": "MergeTree",
+                "authorities": "MergeTree",
                 "top_mutated_genes_in_study": "View",
             }
         if not self.policies:
@@ -157,8 +157,8 @@ class FakeClickHouse:
             return [[self.counts["public"]]]
         if "email != ''" in sql:
             return [[self.counts["others"]]]
-        if "user_study_manual" in sql:
-            return [[self.counts["manual"]]]
+        if "authorities" in sql:
+            return [[self.counts["grants"]]]
         if "cancer_study" in sql:
             return [[self.counts["visible"]]]
         raise AssertionError(f"unexpected query {sql}")
@@ -276,8 +276,8 @@ def test_policy_for_another_principal_does_not_count():
 
 def test_extra_open_policy_through_another_enabled_role_refused():
     fake = FakeClickHouse(enabled=[(ROLE, 1, 0), ("analyst", 1, 0)])
-    fake.policies.append(("open", "user_study_manual", "1", 0, False, ("analyst",), ()))
-    refused(fake, "user_study_manual: denied object has policies")
+    fake.policies.append(("open", "authorities", "1", 0, False, ("analyst",), ()))
+    refused(fake, "authorities: denied object has policies")
 
 
 def test_foreign_policy_widening_the_user_refused():
@@ -302,16 +302,16 @@ def test_own_policies_attached_to_another_target_refused():
     refused(fake, "attached to old_role, not " + ROLE)
 
 
-def test_user_study_manual_readable_refused():
+def test_authorities_readable_refused():
     fake = FakeClickHouse()
-    fake.policies.append(("leak", "user_study_manual", "1", 0, False, (ROLE,), ()))
-    refused(fake, "user_study_manual: denied object has policies")
+    fake.policies.append(("leak", "authorities", "1", 0, False, (ROLE,), ()))
+    refused(fake, "authorities: denied object has policies")
 
 
-def test_user_study_manual_rows_visible_refused():
+def test_authorities_rows_visible_refused():
     fake = FakeClickHouse()
-    fake.counts["manual"] = 3
-    refused(fake, "user_study_manual: readable by the runtime user")
+    fake.counts["grants"] = 3
+    refused(fake, "authorities: readable by the runtime user")
 
 
 def test_user_study_other_rows_refused():
@@ -344,7 +344,7 @@ def test_unclassified_table_refused():
         ("CREATE ROW POLICY", "*.*"),
         ("INSERT", f"{DB}.*"),
         ("ALTER", f"{DB}.*"),
-        ("INSERT", f"{DB}.user_study_manual"),
+        ("INSERT", f"{DB}.authorities"),
         ("CREATE TEMPORARY TABLE", "*.*"),
         ("dictGet", f"{DB}.*"),
     ],

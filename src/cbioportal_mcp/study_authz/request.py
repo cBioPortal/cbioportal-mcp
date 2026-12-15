@@ -33,16 +33,16 @@ def configure_client_settings() -> None:
         common.set_setting("invalid_setting_action", "send")
 
 
-def email() -> str:
+def study_user() -> str:
+    """The SQL_cbio_user value: the caller's portal username, or '' for public studies only.
+
+    An admitted identity the deployment cannot revoke (identity.study_user is None)
+    reads public studies only; a request without any identity is refused.
+    """
     decision = request_decision()
-    value = (
-        decision.identity.email.strip().lower()
-        if decision and decision.allowed and decision.identity
-        else ""
-    )
-    if not value:
+    if not (decision and decision.allowed and decision.identity):
         raise RuntimeError("Study filtering requires a verified user identity")
-    return value
+    return (decision.identity.study_user or "").strip().lower()
 
 
 def _decode_sql(value: str) -> str:
@@ -115,7 +115,7 @@ def user_query():
         yield
         return
     configure_client_settings()
-    token = _USER_QUERY.set(email())
+    token = _USER_QUERY.set(study_user())
     try:
         yield
     finally:

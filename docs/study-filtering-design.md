@@ -5,14 +5,15 @@ Reference for the row-policy side of study filtering: what the admin tool create
 ## Overview
 
 ```
-verified login email ──► server sends it with every query as SQL_cbio_user (+ readonly=1)
+portal username ──────► server sends it with every query as SQL_cbio_user (+ readonly=1)
+(from x-auth-token)
                                         │
                                         ▼
             ClickHouse row policies on every study table:
-            "row's study ∈ user_study for this email, or public"
+            "row's study ∈ user_study for this user, or public"
                                         │
                                         ▼
-     user_study (refreshed every 5 min) = public studies + user_study_manual grants
+     user_study (refreshed every 5 min) = public studies + cBioPortal authorities
 ```
 
 The admin tool (`python -m cbioportal_mcp.study_authz`, code in `src/cbioportal_mcp/study_authz/`) creates the policies and `user_study`. It only runs when invoked explicitly against a named database, and refuses names containing `public`; the public clone never gets policies.
@@ -34,7 +35,7 @@ All policies attach to one **target**: a role (`--policy-role`, default `cbiopor
 | `user_study` | only the caller's rows and the public rows |
 | reference tables (genes, panels, OncoTree, ...) | `USING 1` |
 | views | `USING 1`; safe because every view is `SQL SECURITY INVOKER`, so the underlying tables' policies apply |
-| `users`, `authorities`, `data_access_tokens`, `user_study_manual`, `user_study_jwt`, `user_study`'s inner tables | none, so the default deny returns zero rows |
+| `users`, `authorities`, `data_access_tokens`, `cbioportal_sequence_state` (cbioportal-core's ID counters, which reveal private study and sample counts), `user_study`'s inner tables | none, so the default deny returns zero rows |
 
 A study is visible when its identifier is in:
 
@@ -56,13 +57,15 @@ ClickHouse ORs permissive row policies together. Our catch-all `USING 1 TO ALL E
 
 To restrict another principal inside such a database, use this tool rather than adding a policy. Only one person or job should administer row policies at a time, and `check` should follow every `apply` (the conflict check is a preflight, so a policy created in between would still be widened).
 
-## The caller's email
+## The caller's identity
 
-The server sends the verified email, lower-cased, as the per-query setting `SQL_cbio_user` **together with `readonly=1`** on every study-data query:
+`SQL_cbio_user` must be the key the caller's `authorities` rows use: the portal username (`Authentication.getName()`), which may be an email, an institutional user id or an IdP subject. Only the portal-token route sets it, with the username the portal confirmed for the caller's data access token ([access-control.md](access-control.md#login)). Google and bridge callers get `''`: public studies only.
+
+The server sends it, lower-cased, as the per-query setting `SQL_cbio_user` **together with `readonly=1`** on every study-data query:
 
 - Under `readonly=1`, a `SETTINGS SQL_cbio_user = ...` in the query text is rejected, so a query can't impersonate someone else. The server also rejects SQL that mentions the setting, reads settings (`getSetting`, `getSettingOrDefault`) or sets any `SQL_` setting.
-- A missing or empty setting means public studies only. That fails closed but would hide bugs, so the server refuses study-data queries without a verified email rather than relying on the fallback.
-- Don't add a settings-profile default for `SQL_cbio_user`: every query without an identity would act as that email.
+- A missing or empty setting means public studies only. That fails closed but would hide bugs, so the server refuses study-data queries from a request with no identity at all rather than relying on the fallback.
+- Don't add a settings-profile default for `SQL_cbio_user`: every query without an identity would act as that user.
 - clickhouse_connect refuses unknown settings client-side by default. The server sets `invalid_setting_action='send'`; `'drop'` would silently drop the identity.
 
 With filtering on, the server also bypasses its study caches (study lists, generated study guides), so a revocation takes effect as soon as `user_study` refreshes.
@@ -75,37 +78,26 @@ user_study(email, cancer_study_identifier, valid_until DateTime64(3,'UTC'),
 ORDER BY (email, cancer_study_identifier)
 ```
 
-`user_study` is a refreshable materialized view **without `TO`** (`REFRESH EVERY 5 MINUTE`). Each refresh rebuilds the whole snapshot in a hidden table and swaps it in, so readers always see a complete snapshot. The refresh runs as the admin who applied it, which is how it reads `user_study_manual`. Its hidden inner tables get no policy (default deny).
+`user_study` is a refreshable materialized view **without `TO`** (`REFRESH EVERY 5 MINUTE`). Each refresh rebuilds the whole snapshot in a hidden table and swaps it in, so readers always see a complete snapshot. The refresh runs as the admin who applied it, which is how it reads `authorities`. Its hidden inner tables get no policy (default deny).
 
 Why no `TO` table: with a separate target table, a query could resolve `user_study` just before a refresh swapped it and then look up the row policy under the old name, silently getting zero rows (measured 23–31 out of 400 reads during forced refreshes). Without `TO`, the name the policy is looked up by never moves (0/300). `test_refresh_swap_never_empties_policy_filtered_reads` guards this. `check` and the startup check accept a materialized view only for `user_study`, and only refreshable, without `TO` and without `APPEND` (which would never remove revoked grants).
 
 Sources:
 
 - **public**: one row with `email = ''` per study whose `groups` contains the public group (split on `;`, drop empty entries, compare whole entries case-insensitively, no trimming: `' PUBLIC'` is not public). These never expire.
-- **manual**: `user_study_manual(email, grant_key, valid_until, note)`, maintained by an admin. `grant_key` is a study id, a whole `groups` entry, or `ALL` / `ALL_TCGA` / `ALL_NCI_TARGET`; the refresh expands it into one row per matching study. Emails are lower-cased; empty emails are ignored so they can never become public. Expired rows are skipped.
-- **jwt**: not built yet (below).
+- **authorities**: cBioPortal's own `authorities(email, authority)` table, the only source of private grants, maintained by an admin exactly as for the portal (uuid data access tokens read their authorities from it, so the MCP sees the grants the portal applies). `email` holds the portal username. Each authority is reduced to a grant key with cBioPortal's matching rules (below), and the refresh expands it into one row per matching study. Usernames are lower-cased; empty ones are ignored so they can never become public.
 
-**Failure modes fail closed.** Each private row expires at the earlier of its own `valid_until` and refresh time + 15 minutes (`--private-grace-minutes`, must exceed `--refresh-minutes`). If the refresh stops, private grants lapse within the grace period while public rows stay; a revoked grant stops at the next refresh.
+**Failure modes fail closed.** Each private row expires at refresh time + 15 minutes (`--private-grace-minutes`, must exceed `--refresh-minutes`). If the refresh stops, private grants lapse within the grace period while public rows stay; a deleted `authorities` row stops granting at the next refresh.
 
 A refreshable view rather than an external script: it runs inside ClickHouse (Cloud included), is created by the same `apply`, needs no CronJob or extra credentials, and its health is in `system.view_refreshes`.
 
-### Future per-email (JWT) source
+### cBioPortal matching rules
 
-Goal: each login replaces that email's whole grant set, written by an INSERT-only account, and an older token never restores grants a newer one dropped. The table is reserved (and already denied):
+From `CancerStudyPermissionEvaluator`, implemented in `user-study-query.sql.tmpl` and, as the reference the live tests compare against, in `groups.py`: strip a leading `ROLE_` (case-sensitive); only `<app>:<X>` authorities count (cBioPortal's default `filter_groups_by_appname`; the app name is compared case-insensitively; portals with `filter_groups_by_appname=false` are not supported) and `X` is the key; the upper-cased key grants a study when it equals the study id or a whole `groups` entry; `ALL` grants everything, `ALL_TCGA` every `*_TCGA` study, `ALL_NCI_TARGET` every `*_TARGET` study plus `ALL_TARGET_PHASE1`/`2`. `--app-name` is recorded in `user_study`'s table comment.
 
-```sql
-CREATE TABLE <db>.user_study_jwt (
-    email String, grant_key String,          -- normalized claim, '' = sentinel
-    issued_at DateTime64(3, 'UTC'),          -- token iat: orders replacements
-    valid_until DateTime64(3, 'UTC'),
-    token_id String
-) ENGINE = MergeTree ORDER BY (email, issued_at);
-GRANT INSERT ON <db>.user_study_jwt TO <jwt_writer>;
-```
+### Study availability
 
-The writer appends one row per grant key (normalized with `groups.normalize_authority`) plus a sentinel row with `grant_key = ''`, so a token with no grants still replaces an older one. The refresh gets one more `UNION ALL` branch keeping only each email's newest `issued_at`. No policy or schema change is needed. Grants then take effect at the next refresh (lower `--refresh-minutes` if needed).
-
-cBioPortal's matching rules, from `CancerStudyPermissionEvaluator`, are in `groups.py`: strip a leading `ROLE_`; with `filter_groups_by_appname` only `<app>:<X>` authorities count (app name case-insensitive) and `X` is the key; the upper-cased key grants a study when it equals the study id or a whole `groups` entry; `ALL` grants everything, `ALL_TCGA` every `*_TCGA` study, `ALL_NCI_TARGET` every `*_TARGET` study plus `ALL_TARGET_PHASE1`/`2`. Manual grant keys are already bare keys.
+With `--study-availability on` (cBioPortal's `study_availability.enabled=true`), a study whose `cancer_study.status` is set and not 1 gets no `user_study` row, public or private, so none of its data is visible: the rule by which the portal answers 423. `off` never reads `status`. The portal has no API that reports the setting, so pass the portal's value; it is recorded in `user_study`'s table comment. A status change reaches the MCP at the next refresh, while the portal picks it up within 30 s: a study that just became unavailable (e.g. at the start of a re-import) stays visible that long. Lower `--refresh-minutes` to shorten it.
 
 ## Admin tool
 
@@ -115,16 +107,17 @@ Admin credentials only, never the MCP user:
 export CLICKHOUSE_HOST=... CLICKHOUSE_PORT=8443 CLICKHOUSE_SECURE=true
 export CLICKHOUSE_ADMIN_USER=... CLICKHOUSE_ADMIN_PASSWORD=...
 
-uv run python -m cbioportal_mcp.study_authz apply --database <db> --public-group PUBLIC --app-name cbioportal
+uv run python -m cbioportal_mcp.study_authz apply --database <db> --public-group PUBLIC --app-name cbioportal \
+    --study-availability on
 uv run python -m cbioportal_mcp.study_authz check --database <db>
 CBIOPORTAL_MCP_RESTRICTED_PASSWORD=... uv run python -m cbioportal_mcp.study_authz \
     user-sql --user <mcp_user> --database <db> [--policy-role <role>] [--apply]
 ```
 
-- `apply` is idempotent. It keeps `user_study_manual` and updates `user_study` in place (`ALTER TABLE ... MODIFY QUERY/REFRESH/SQL SECURITY/COMMENT`), then waits for one refresh.
+- `apply` is idempotent. It never writes `authorities` and updates `user_study` in place (`ALTER TABLE ... MODIFY QUERY/REFRESH/SQL SECURITY/COMMENT`), then waits for one refresh.
 - `render` prints the SQL; `generate` rewrites the policy template from `catalog.py`.
 - `user-sql` creates the MCP user with only the role (`CREATE USER OR REPLACE`, which drops old direct grants). `--user-target` creates a user that is itself the policy target, with a plain `CREATE USER` so it never replaces an existing one.
-- `--public-group` and `--app-name` have no defaults.
+- `--public-group`, `--app-name` and `--study-availability` have no defaults.
 
 Refresh status and forcing a refresh:
 
@@ -134,33 +127,45 @@ WHERE database = '<db>' AND view = 'user_study';
 SYSTEM REFRESH VIEW <db>.user_study;   -- then SYSTEM WAIT VIEW <db>.user_study;
 ```
 
-Manual grants: see [study-filtering-setup.md](study-filtering-setup.md#4-grant-studies-to-users).
+Grants: see [study-filtering-setup.md](study-filtering-setup.md#4-grant-studies-to-users).
 
 ### Migrating from `user_study_refresh`
 
 Older databases have a plain `user_study` table filled by a `user_study_refresh` view. `apply` refuses them in one line and changes nothing; `check` and a filtering-on server refuse them too. To migrate, take the copy that serves no traffic (the inactive blue/green database, or run with filtering off): between the drop and the create, filtered queries fail with `UNKNOWN_TABLE`, and until the first refresh they see no studies. Then:
 
 ```bash
-uv run python -m cbioportal_mcp.study_authz apply --migrate --database <db> --public-group PUBLIC --app-name cbioportal
+uv run python -m cbioportal_mcp.study_authz apply --migrate --database <db> --public-group PUBLIC --app-name cbioportal \
+    --study-availability on
 ```
 
-It drops both old objects, creates the view, re-applies the policies and waits for the first refresh; `user_study_manual` is untouched. Run `check`, then switch traffic.
+It drops both old objects, creates the view, re-applies the policies and waits for the first refresh; `authorities` is untouched. Run `check`, then switch traffic.
+
+### Leftover `user_study_manual`
+
+Earlier layouts kept grants in `user_study_manual`. Nothing reads it now, and `check` and the startup check refuse a database that still has it (`user_study_manual: unclassified`). Move any grants still needed into `authorities`, then drop it by hand:
+
+```sql
+INSERT INTO <db>.authorities (email, authority)
+SELECT lowerUTF8(email), concat('<app-name>:', grant_key)
+FROM <db>.user_study_manual WHERE valid_until > now64(3);
+DROP TABLE <db>.user_study_manual;
+```
 
 ### Test database
 
-`make-test-db` builds a small database from a prepared source: the chosen studies' rows in every study table, the reference tables, the views, never the auth tables. It sets `groups` so `--gate` studies are private and `--public` studies public, applies the policies and seeds grants from a CSV (empty `valid_until` = 7 days):
+`make-test-db` builds a small database from a prepared source: the chosen studies' rows in every study table, the reference tables, the views, never the auth tables. It sets `groups` so `--gate` studies are private and `--public` studies public, writes the CSV's grants into a fresh `authorities` table as `<app-name>:<grant_key>` and applies the policies:
 
 ```bash
 cat > grants.csv <<'EOF'
-email,grant_key,valid_until
-tester-a@example.org,TEAM_A,2027-01-01T00:00:00Z
-tester-b@example.org,study_c,
+email,grant_key
+tester-a@example.org,TEAM_A
+tester-b@example.org,study_c
 EOF
 uv run python -m cbioportal_mcp.study_authz make-test-db \
     --source-database <prepped_source_db> --database authz_e2e_test \
     --gate study_a=TEAM_A --gate study_b=TEAM_A --gate study_c \
     --public study_d --public study_e \
-    --public-group PUBLIC --app-name cbioportal --grants-csv grants.csv
+    --public-group PUBLIC --app-name cbioportal --study-availability on --grants-csv grants.csv
 CBIOPORTAL_MCP_RESTRICTED_PASSWORD=... uv run python -m cbioportal_mcp.study_authz \
     user-sql --user mcp_e2e --database authz_e2e_test --apply
 ```

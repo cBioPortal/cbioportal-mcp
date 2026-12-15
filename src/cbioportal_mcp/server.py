@@ -55,6 +55,7 @@ from cbioportal_mcp.env import (  # noqa: E402 (after LLMObs.enable)
 )
 from cbioportal_mcp.identity import CombinedAuth, IdentityMiddleware  # noqa: E402
 from cbioportal_mcp.metadata_cache import MetadataCache  # noqa: E402 (after LLMObs.enable)
+from cbioportal_mcp.portal_identity import portal_url  # noqa: E402
 from cbioportal_mcp.study_authz import availability  # noqa: E402
 from cbioportal_mcp.study_authz import request as study_request  # noqa: E402
 from cbioportal_mcp.telemetry import (  # noqa: E402
@@ -203,7 +204,7 @@ def _load_resource(filename: str) -> str:
         resources_path = _get_resources_path()
         resource_file = resources_path / filename
         # Use read_text() which works for both Traversable and Path
-        return resource_file.read_text(encoding="utf-8")
+        return resource_file.read_text(encoding="utf-8").replace("__PORTAL_URL__", portal_url())
     except FileNotFoundError:
         logger.error(f"Resource file not found: {filename}")
         return f"Error: Resource file not found: {filename}"
@@ -447,7 +448,7 @@ mcp = ConfiguredFastMCP(
     name="cBioPortal MCP Server",
     instructions=_load_resource("system-prompt.md"),
     auth=_build_auth_provider(),
-    website_url="https://www.cbioportal.org",
+    website_url=portal_url(),
     icons=[
         mt.Icon(src="https://avatars.githubusercontent.com/u/9876251?s=48&v=4", mimeType="image/png")
     ],
@@ -803,7 +804,7 @@ def clickhouse_run_select_query(
 ) -> dict[str, Any]:
     try:
         if study_request.enabled():
-            study_request.email()
+            study_request.study_user()
             study_request.guard_sql(query)
         safe_max_rows = max(1, min(int(max_rows), MAX_SELECT_MAX_ROWS))
         # run_select_query returns at most safe_max_rows + 1 rows (capped in
@@ -1300,7 +1301,7 @@ def _study_guide_text(study_id: str) -> str:
         return f"Error: {str(e)}"
 
     if study_request.enabled():
-        study_request.email()
+        study_request.study_user()
         visible = run_select_query(
             f"SELECT 1 FROM cancer_study WHERE lower(cancer_study_identifier) = "
             f"lower('{study_id}') LIMIT 1",
@@ -1546,11 +1547,10 @@ WHERE cancer_study_identifier = '{study_id}'
 
 # Maximum allowed limit for list queries to prevent expensive unbounded queries
 MAX_LIST_LIMIT = 100
-CBIOPORTAL_STUDY_SUMMARY_URL_TEMPLATE = "https://www.cbioportal.org/study/summary?id={study_id}"
 
 
 def _study_summary_url(study_id: str) -> str:
-    return CBIOPORTAL_STUDY_SUMMARY_URL_TEMPLATE.format(study_id=study_id)
+    return f"{portal_url()}/study/summary?id={study_id}"
 
 
 def _public_only_note() -> str | None:
@@ -1679,7 +1679,7 @@ def _refresh_studies_cache_forever() -> None:
 def _filter_studies(search: str | None, limit: int, verbose: bool) -> list[dict]:
     """Filter, limit, and shape the cached full study list for list_studies()."""
     if study_request.enabled():
-        study_request.email()
+        study_request.study_user()
         fields = "cancer_study_identifier, name, type_of_cancer_id, sample_count"
         if verbose:
             fields += ", description"
@@ -1785,7 +1785,7 @@ def list_study_guides() -> list[str]:
     """
     guides = _list_available_study_guides()
     if study_request.enabled():
-        study_request.email()
+        study_request.study_user()
         identifiers = ", ".join(f"'{_validate_study_id(g)}'" for g in guides)
         if not identifiers:
             return []

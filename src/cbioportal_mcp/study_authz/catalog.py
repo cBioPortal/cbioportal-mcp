@@ -196,20 +196,18 @@ REFERENCE_COLUMN_EXCEPTIONS = frozenset(
 
 
 USER_STUDY_TABLE = "user_study"
-USER_STUDY_MANUAL_TABLE = "user_study_manual"
-# Reserved for the future per-email JWT source (docs/study-filtering-design.md); listed
-# now so adding it needs no catalog or policy change.
-USER_STUDY_JWT_TABLE = "user_study_jwt"
+# cBioPortal's grant table, the only source of private grants.
+AUTHORITIES_TABLE = "authorities"
 
 IDENTITY_SCOPED_TABLES: frozenset[str] = frozenset({USER_STUDY_TABLE})
 
 DENIED_TABLES: frozenset[str] = frozenset(
     {
-        "authorities",
+        AUTHORITIES_TABLE,
         "data_access_tokens",
         "users",
-        USER_STUDY_MANUAL_TABLE,
-        USER_STUDY_JWT_TABLE,
+        # cbioportal-core's ID counters; they reveal private study and sample counts.
+        "cbioportal_sequence_state",
     }
 )
 

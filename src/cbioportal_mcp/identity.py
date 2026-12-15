@@ -1,8 +1,15 @@
-"""Google OAuth + trusted LibreChat bridge admission for FastMCP 2.13.
+"""Google OAuth, trusted LibreChat bridge and portal-token admission for FastMCP 2.13.
 
 FastMCP 2's built-in HTTP auth wrapper requires a bearer on every request.
 Mount Google's discovery/login routes separately so a bridge request (or a
 rollout-exempt anonymous request) never needs a fabricated OAuth token.
+
+Each identity carries ``study_user``: the value study filtering sends as
+``SQL_cbio_user``, or None for public studies only. Only the portal route
+(``x-auth-token``) sets it, to the portal username confirmed by the portal
+(``portal_identity``). Google and the LibreChat bridge read public studies
+only: their email need not be the portal username, and they never pass through
+the portal that refreshes grants.
 """
 
 from __future__ import annotations
@@ -23,6 +30,7 @@ from starlette.responses import JSONResponse
 
 from cbioportal_mcp import rollout
 from cbioportal_mcp.env import get_mcp_config
+from cbioportal_mcp.portal_identity import TOKEN_HEADER, PortalConfig, PortalVerifier
 
 logger = logging.getLogger(__name__)
 BRIDGE_HEADERS = frozenset(
@@ -49,8 +57,11 @@ def validate_auth_startup() -> None:
     secret = os.getenv("CBIOPORTAL_MCP_BRIDGE_SECRET", "")
     if secret and (not secret.strip() or placeholder(secret)):
         raise ValueError("CBIOPORTAL_MCP_BRIDGE_SECRET must be non-empty and expanded")
-    if rollout.get().auth_enforcement == "enforce" and not (all(present) or secret):
-        raise ValueError("Auth enforce requires Google OAuth or CBIOPORTAL_MCP_BRIDGE_SECRET")
+    portal = PortalConfig.from_env()
+    if rollout.get().auth_enforcement == "enforce" and not (all(present) or secret or portal):
+        raise ValueError(
+            "Auth enforce requires Google OAuth, CBIOPORTAL_MCP_BRIDGE_SECRET or the portal route"
+        )
 
 
 def normalized_email(value) -> str | None:
@@ -74,6 +85,7 @@ class Identity:
     user_id: str
     email: str
     route: str
+    study_user: str | None = None
 
 
 @dataclass(frozen=True)
@@ -112,15 +124,18 @@ def google_identity(token) -> Identity | None:
 class CombinedAuth:
     """Keep Google's endpoints/verifier; share a single admission decision."""
 
-    def __init__(self, google=None):
+    def __init__(self, google=None, portal: PortalVerifier | None = None):
         self.google = google
+        self.portal = portal if portal is not None else PortalVerifier.from_env()
         self.bridge_secret = os.getenv("CBIOPORTAL_MCP_BRIDGE_SECRET", "")
 
     async def decide(self, headers) -> Decision:
         bridge_present = any(name in headers for name in BRIDGE_HEADERS)
         oauth_present = "authorization" in headers
+        portal_present = TOKEN_HEADER in headers
         duplicate = any(
-            len(headers.getlist(name)) > 1 for name in BRIDGE_HEADERS | {"authorization"}
+            len(headers.getlist(name)) > 1
+            for name in BRIDGE_HEADERS | {"authorization", TOKEN_HEADER}
         )
         identities = []
         emails: list[str | None] = []
@@ -179,6 +194,19 @@ class CombinedAuth:
             full_valid = full_valid and identity is not None
             if identity:
                 identities.append(identity)
+        if portal_present:
+            username = None
+            if self.portal is not None:
+                username = await self.portal.username(headers.get(TOKEN_HEADER, "").strip())
+            valid = valid and username is not None
+            has_login = has_login or username is not None
+            full_valid = full_valid and username is not None
+            if username:
+                email = normalized_email(username)
+                emails.append(email)
+                if email:
+                    credential_emails.add(email)
+                identities.append(Identity(username, email or "", "portal", username))
         checked = rollout.auth_checks_apply(None) or any(
             rollout.auth_checks_apply(email) for email in emails
         )
@@ -244,7 +272,7 @@ class IdentityHTTPMiddleware:
         scope["headers"] = [
             (key, value)
             for key, value in scope["headers"]
-            if key.decode("latin-1").lower() not in BRIDGE_HEADERS
+            if key.decode("latin-1").lower() not in BRIDGE_HEADERS | {TOKEN_HEADER}
         ]
         await self.app(scope, receive, send)
 
