@@ -477,6 +477,26 @@ WHERE s.cancer_study_identifier = 'gbm_tcga_pan_can_atlas_2018' AND s.alteration
 -- 390 profiled; IDH1 R132H 22, R132G 1, R132C 1 → R132H 22 vs WT 366
 ```
 
+**Per-patient or per-sample tables need a third state.** A sample with no mutation row is wild-type only if it was profiled; otherwise write "not profiled", never 0, "No" or "WT". Many studies sequenced only part of the cohort: `aml_tcga_gdc` has 200 samples but only 72 are mutation-profiled, so 128 have unknown DNMT3A / NPM1 / FLT3 status.
+
+```sql
+SELECT c.sample_unique_id AS sample,
+       multiIf(c.sample_unique_id IN (
+                   SELECT sample_unique_id FROM genomic_event_derived
+                   WHERE cancer_study_identifier = 'aml_tcga_gdc' AND variant_type = 'mutation'
+                     AND hugo_gene_symbol = 'NPM1' AND mutation_status != 'UNCALLED'), 'mutated',
+               c.sample_unique_id IN (
+                   SELECT sample_unique_id FROM sample_to_gene_panel_derived
+                   WHERE cancer_study_identifier = 'aml_tcga_gdc'
+                     AND alteration_type = 'MUTATION_EXTENDED'), 'wild-type',
+               'not profiled') AS npm1
+FROM (SELECT DISTINCT sample_unique_id FROM clinical_data_derived
+      WHERE cancer_study_identifier = 'aml_tcga_gdc' AND type = 'sample') c;
+-- 8 mutated, 64 wild-type, 128 not profiled
+```
+
+State the profiled count with the table. When most of the cohort is unprofiled, check for another version of the same cohort: `laml_tcga_pan_can_atlas_2018` is mutation-profiled for all 200 samples.
+
 This is correct for WES studies. For targeted-panel studies, restrict to samples whose panel covers the gene (the `gene_panel` join in Step 2, or `mutation_panel_gene_coverage`).
 
 **"What else is altered in X-mutant tumors?"** Frequencies inside the mutant group alone are dominated by large passenger genes (TTN, MUC16) that are just as common in WT. Use `co_altered_genes_in_study`, which reports each gene's % in X-mutant AND X-WT and ranks by the difference:
