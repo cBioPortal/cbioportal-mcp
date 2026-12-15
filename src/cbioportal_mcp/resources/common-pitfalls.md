@@ -875,6 +875,29 @@ Every study-scoped table has the study id as `cancer_study_identifier` (never `s
 - Count CH-study patients as "patients with this tumor type who had CH profiling", never as tumor-sequenced patients.
 - Use them only when the question is about clonal hematopoiesis, or explicitly label their numbers as blood/CH.
 
+### 26. HGVS c. NOTATION LOOKUPS
+
+A cDNA variant such as `CEBPA c.564_568delinsCTCGCACC` is not stored under that name, and its genomic coordinates are not in the question. Do not guess coordinates (`startPosition BETWEEN ...`) or assume the change is a frameshift.
+
+1. **Codon range**: codon = `ceil(c_position / 3)`. `c.564_568` covers codons 188-190.
+2. **Frame**: net length change = inserted bases - deleted bases. Divisible by 3 means in-frame (`In_Frame_Del` / `In_Frame_Ins`); otherwise frameshift. `delins` of 5 deleted and 8 inserted bases is +3, so in-frame.
+3. **Search by protein position**, a few codons either side, and group by change:
+
+```sql
+SELECT proteinChange, mutationType, count() AS n,
+       groupUniqArray(cancer_study_identifier) AS studies
+FROM mutation_derived
+WHERE `GENE.hugoGeneSymbol` = 'CEBPA'
+  AND proteinPosStart BETWEEN 184 AND 194
+GROUP BY proteinChange, mutationType
+ORDER BY n DESC
+```
+
+4. **Report** the exact change if it is there. If it is not, say so and list the nearest observed changes of the same kind (in-frame vs frameshift) with their studies and any driver annotation.
+5. **Do not state domain locations from memory** ("in the bZIP region"). If the answer needs a domain, say it comes from outside the database or leave it out.
+
+Caveats: intronic (`c.123+1G>A`) and UTR (`c.-12`, `c.*30`) positions have no codon; search those as `Splice_Site` or say they are non-coding. Codon numbers assume the same transcript as the database's protein positions, so say which transcript the question used if it names one.
+
 ## Validation Checklist
 
 Before trusting your results, ask:
