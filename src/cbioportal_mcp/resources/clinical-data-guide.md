@@ -102,6 +102,28 @@ LIMIT 200;
 
 If the requested attribute is absent, say it is absent and offer the closest available attribute as a proxy only with an explicit caveat.
 
+### HER2-low (ASCO/CAP)
+
+HER2-low = IHC 1+, or IHC 2+ with a negative ISH (FISH) result. IHC 1+ counts on its own: do not require a FISH result for it, and do not drop IHC 1+ samples that have no FISH. IHC 2+ with ISH missing or equivocal is not HER2-low (report it as unresolved). IHC 3+, or IHC 2+ with a positive ISH, is HER2-positive.
+
+Attribute names and values differ by study (e.g. `HER2_IHC_SCORE` = `1`/`2`/`3` and `HER2_FISH_STATUS` = `Negative`/`Positive` in TCGA breast studies), so run the discovery query above first, then pivot per sample:
+
+```sql
+SELECT count() AS her2_low_samples
+FROM (
+    SELECT sample_unique_id,
+           anyIf(attribute_value, attribute_name = 'HER2_IHC_SCORE') AS ihc,
+           anyIf(attribute_value, attribute_name = 'HER2_FISH_STATUS') AS ish
+    FROM clinical_data_derived
+    WHERE cancer_study_identifier = 'brca_tcga_pub2015'
+      AND attribute_name IN ('HER2_IHC_SCORE', 'HER2_FISH_STATUS')
+    GROUP BY sample_unique_id
+)
+WHERE ihc = '1' OR (ihc = '2' AND upper(ish) = 'NEGATIVE')
+```
+
+A missing attribute comes back as `''` from `anyIf`, not NULL. Add the histology filter (e.g. ILC) from the study's `ONCOTREE_CODE` or `CANCER_TYPE_DETAILED` sample attribute the same way.
+
 ## Finding Studies by Cancer Type
 
 When searching for studies about a specific cancer type (e.g., "glioblastoma studies"), **always start with `search_oncotree()`** to resolve the correct OncoTree codes.

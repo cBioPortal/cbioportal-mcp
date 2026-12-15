@@ -94,3 +94,24 @@ def test_common_pitfalls_cover_crc_sidedness_not_colon_vs_rectum():
     assert "not the same as colon vs rectum" in pitfalls
     assert "I should not substitute colon-vs-rectum" in pitfalls
     assert "subsite-level" in pitfalls
+
+
+def test_mutation_guide_defines_met_exon14_and_braf_classes():
+    guide = server._load_resource("mutation-frequency-guide.md")
+
+    assert "Standard Variant and Biomarker Definitions" in guide
+    assert "codons 960-1012" in guide
+    assert "D1010" in guide
+    assert "X9%_splice" in guide  # named as the pattern not to use
+    assert "msk_ch_*" in guide
+    assert "Class II" in guide and "Class III" in guide
+    assert "name the list you used" in guide
+
+
+def test_clinical_guide_defines_her2_low_without_requiring_fish_for_ihc_1():
+    guide = server._load_resource("clinical-data-guide.md")
+
+    assert "HER2-low" in guide
+    assert "IHC 1+ counts on its own" in guide
+    assert "IHC 2+ with a negative ISH" in guide
+    assert "HER2_IHC_SCORE" in guide and "HER2_FISH_STATUS" in guide
