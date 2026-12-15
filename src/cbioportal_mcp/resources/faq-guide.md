@@ -155,11 +155,11 @@ When searching for studies on a specific topic, call `list_studies(search=...)` 
 |---|---|---|
 | -2 | Deep Deletion (HOMDEL) | Deep loss, possibly homozygous deletion |
 | -1 | Shallow Deletion (HETLOSS) | Shallow loss, possibly heterozygous deletion |
-| 0 | Diploid | Normal copy number |
+| 0 | Diploid, or no call | Normal copy number in GISTIC data; in targeted-panel studies only "no AMP/HOMDEL called" |
 | +1 | Gain | Low-level gain (few extra copies) |
 | +2 | Amplification (AMP) | High-level amplification |
 
-`genomic_event_derived.cna_alteration` holds only -2 and +2. All five values are in `genetic_alteration_derived` with `profile_type = 'gistic'`.
+`genomic_event_derived.cna_alteration` holds only -2 and +2. All five values are in `genetic_alteration_derived` with `profile_type = 'gistic'`. Panel studies use the same profile type but rarely record -1 or +1, so a 0 there does not rule out a single-copy loss or gain (`cbioportal://common-pitfalls#11b`).
 
 ## cBioPortal vs. GDC (Genomic Data Commons)
 

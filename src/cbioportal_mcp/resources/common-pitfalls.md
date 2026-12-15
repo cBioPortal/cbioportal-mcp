@@ -484,6 +484,24 @@ WHERE cna_alteration = -2;  -- -2 = Homozygous Deletion
 
 `genomic_event_derived` stores only 2 and -2. For shallow deletion (-1), gain (1) or diploid (0), query `genetic_alteration_derived WHERE profile_type = 'gistic'` — see the CNA section of `cbioportal://mutation-frequency-guide`. Zero rows for `cna_alteration = -1` does not mean no shallow deletions.
 
+### 11b. CNA = 0 IN A PANEL STUDY IS NOT "DIPLOID"
+
+Targeted-panel studies (MSK-IMPACT and similar) mostly record only AMP (2) and HOMDEL (-2). Everything else is stored as 0, including single-copy losses and gains, so 0 means "no AMP/HOMDEL called". `profile_type` is `'gistic'` for these studies too, so it does not tell them apart.
+
+Samples with a 1p/19q codeletion (from the arm-level profile in TCGA, from the clinical attribute in the panel studies) show the difference:
+
+| Study | Codeleted samples | CIC (19q) = -1 | CIC = 0 |
+|---|---|---|---|
+| `lgg_tcga_pan_can_atlas_2018` (GISTIC) | 169 | 169 | 0 |
+| `difg_msk_2023` (panel) | 44 | 7 | 37 |
+| `odg_msk_2017` (panel) | 14 | 0 | 14 |
+
+- Never answer "not deleted", "diploid" or "not co-deleted" from zeros in a panel study. Say the gene-level data cannot show it. A few -1 values in the study do not make its zeros reliable.
+- For arm-level questions (1p/19q codeletion, +7/-10, 17p loss), look for a direct call first:
+  - a clinical attribute: search `clinical_attribute_meta` for `1p`, `19q` or `codel` in `attr_id` and `display_name` (e.g. `1P19Q_STATUS`, `IMPACT_1P19Q`, `CODEL_STATUS`);
+  - an arm-level profile: `generic_assay_data_derived` with `profile_type = 'armlevel_cna'` and `entity_stable_id` such as `1p_status` / `19q_status` (values Gain, Loss, Unchanged, NA). Codeletion is Loss of both arms in the same sample; NA is not "Unchanged".
+- If neither exists, answer "cannot be determined from this study's data" and name what would settle it (FISH, SNP array, allele-specific copy number).
+
 ### 12. WRONG COLUMN NAMES
 
 #### ❌ Wrong: Using non-existent column names

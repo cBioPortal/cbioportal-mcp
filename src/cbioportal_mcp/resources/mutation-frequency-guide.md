@@ -604,6 +604,8 @@ GROUP BY alteration_value;
 -- -2: 322, -1: 114, 0: 119, 1: 20  (575 profiled)
 ```
 
+In targeted-panel studies 0 means "no AMP/HOMDEL called", not diploid: single-copy and arm-level losses (e.g. 1p/19q codeletion) are usually stored as 0. See `cbioportal://common-pitfalls#11b` before answering from zeros.
+
 ## Key Column Names in genomic_event_derived
 
 | Column | Description |
