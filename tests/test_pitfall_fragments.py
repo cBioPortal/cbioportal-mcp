@@ -5,7 +5,8 @@ def test_all_numbered_pitfalls_are_parsed():
     sections = server._common_pitfall_sections()
 
     for number in ["1", "2", "3", "4", "5", "5b", "5c", "6", "7", "8", "9", "10",
-                    "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "24", "25"]:
+                    "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "24", "25",
+                    "26"]:
         assert number in sections, f"pitfall #{number} missing from parsed sections"
 
 
@@ -72,3 +73,18 @@ def test_ch_studies_pitfall_says_blood_not_tumor():
 
     assert "msk_ch_2020" in fragment and "msk_ch_2023" in fragment
     assert "blood" in fragment.lower()
+
+
+def test_hgvs_c_notation_pitfall_searches_by_protein_position():
+    fragment = server.read_guide.fn.__wrapped__("cbioportal://common-pitfalls#26")
+
+    assert "HGVS c. NOTATION" in fragment
+    assert "ceil(c_position / 3)" in fragment
+    assert "proteinPosStart" in fragment
+    assert "in-frame" in fragment.lower()
+
+
+def test_mutation_frequency_guide_points_c_notation_to_pitfall_26():
+    guide = server._load_resource("mutation-frequency-guide.md")
+
+    assert "cbioportal://common-pitfalls#26" in guide
