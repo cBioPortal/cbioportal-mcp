@@ -462,6 +462,55 @@ GROUP BY driver_filter;
 - **Annotations present:** add `AND driver_filter = 'Putative_Driver'` to the numerator and say the counts use the study's own driver annotation.
 - **Only `''`:** say the database has no driver annotation for this study, report the all-mutation numbers labelled as such (never as "oncogenic"), and give an OncoPrint / results-view link with the OQL `DRIVER` modifier (e.g. `KRAS: DRIVER`), where cBioPortal applies OncoKB and hotspot annotations.
 
+## Standard Variant and Biomarker Definitions
+
+Use these definitions instead of improvising one, and say in the answer which one you used. Count one cohort at a time; never pool studies, and never include blood-based `msk_ch_*` studies (see `cbioportal://common-pitfalls#25`). Use the gene-specific profiled samples or patients as the denominator.
+
+### MET exon 14 skipping (NSCLC and other cancers)
+
+MET exon 14 skipping = a splice variant at codons 960-1012, or any change at D1010 (`D1010H/N/Y`, `D1010fs`, ...). Splice variants are stored as `X<codon>_splice` in `mutation_variant`. Do not match `X9%_splice` / `X10%_splice`: that also catches codons 900-959 and 1013-1099.
+
+```sql
+SELECT uniqExact(patient_unique_id) AS met_ex14_patients
+FROM genomic_event_derived
+WHERE cancer_study_identifier = 'your_study_id'
+  AND variant_type = 'mutation'
+  AND hugo_gene_symbol = 'MET'
+  AND (
+      (match(mutation_variant, '^X[0-9]+_splice$')
+       AND toInt32OrNull(extract(mutation_variant, '^X([0-9]+)_splice$')) BETWEEN 960 AND 1012)
+      OR startsWith(mutation_variant, 'D1010')
+  )
+```
+
+Restrict to the cancer type with the study's `CANCER_TYPE` / `ONCOTREE_CODE` sample attributes. Report splice-only and splice plus D1010 counts separately if the question does not say which.
+
+### BRAF class I / II / III (Yao et al.)
+
+- **Class I** (RAS-independent monomers): V600 (`mutation_variant LIKE 'V600%'`).
+- **Class II** (RAS-independent dimers), for example K601E, G469A, G469R, L597Q, N486_P490del.
+- **Class III** (kinase-impaired, RAS-dependent), for example G466E, G466V, S467L, D594N, N581S, G469E.
+
+The class II and III examples are not complete, and published lists change. Split class II from class III (do not report "non-V600" as one group), name the list you used, and list unclassified non-V600 variants separately.
+
+```sql
+SELECT multiIf(
+           mutation_variant LIKE 'V600%', 'Class I',
+           mutation_variant IN ('K601E', 'G469A', 'G469R', 'L597Q', 'N486_P490del'), 'Class II',
+           mutation_variant IN ('G466E', 'G466V', 'S467L', 'D594N', 'N581S', 'G469E'), 'Class III',
+           'Unclassified') AS braf_class,
+       uniqExact(sample_unique_id) AS samples
+FROM genomic_event_derived
+WHERE cancer_study_identifier = 'your_study_id'
+  AND variant_type = 'mutation'
+  AND hugo_gene_symbol = 'BRAF'
+GROUP BY braf_class
+```
+
+A sample with two BRAF variants can fall in two classes; say so if it happens.
+
+HER2-low is a clinical (IHC/ISH) definition, not a mutation one: see "HER2-low" in `cbioportal://clinical-data-guide`.
+
 ## Mutant vs Wild-Type Groups
 
 **Wild-type = profiled for the gene AND no mutation of any kind in it.** Never "patients with some mutation row in the gene" (that makes WT tiny), never unprofiled samples, never "not this variant" (R132G/R132C carriers are neither R132H nor WT).
