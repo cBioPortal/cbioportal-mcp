@@ -814,7 +814,7 @@ User: *"What kind of cancer are there in the database?"*
 
 - Enumeration questions map to a **first-class list tool**. Use it and stop.
 - Schema exploration (`clickhouse_list_tables`, `clickhouse_list_table_columns`) is for building custom SELECTs against tables you have NOT already covered with a list tool.
-- If `list_studies(limit=100)` returns fewer rows than the deployment actually has, raise the limit (up to `MAX_LIST_LIMIT` = 100) or, for a pure count, run a single `SELECT COUNT(*) FROM cancer_study`.
+- `list_studies` returns at most 100 studies and ends with an "incomplete" note when more match. Then get the full list with one query, e.g. `SELECT cancer_study_identifier, name, sample_count FROM cancer_study WHERE cancer_study_identifier LIKE '%_tcga_gdc' ORDER BY name`; for a pure count, run `SELECT COUNT(*) FROM cancer_study`.
 - Do not `clickhouse_list_tables` "just to double-check" — the list tools already know the schema they query.
 
 ---

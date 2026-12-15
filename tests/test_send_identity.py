@@ -163,7 +163,7 @@ def test_caches_bypassed_and_scope(filtering, monkeypatch):
     availability.complete("ready")
     server._refresh_studies_cache_once()
     assert len(seen) == 9
-    assert "WHERE" in seen[0][1] and "LIMIT 20" in seen[0][1]
+    assert "WHERE" in seen[0][1] and "LIMIT 21" in seen[0][1]
 
 
 def test_logs_redact_email(filtering, caplog):

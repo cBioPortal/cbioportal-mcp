@@ -44,6 +44,38 @@ def test_no_match_points_to_study_resolution_guide(monkeypatch):
     assert all("note" not in s for s in server.list_studies.fn.__wrapped__())
 
 
+def test_cut_list_ends_with_incomplete_note(monkeypatch):
+    monkeypatch.setattr(server, "_all_studies_query", _rows)
+    monkeypatch.setattr(server, "_list_available_study_guides", lambda: [])
+    list_studies = server.list_studies.fn.__wrapped__
+
+    *studies, note = list_studies(search="TARGET", limit=2)
+    assert len(studies) == 2 and all("url" in s for s in studies)
+    assert "incomplete" in note["note"]
+
+    exact = list_studies(search="TARGET", limit=3)
+    assert len(exact) == 3 and all("note" not in s for s in exact)
+
+
+def test_per_user_query_fetches_one_extra_row(monkeypatch):
+    queries = []
+
+    def run(query, query_label=None):
+        queries.append(query)
+        return [{"cancer_study_identifier": f"s{i}", "name": "n"} for i in range(3)]
+
+    monkeypatch.setattr(server.study_request, "enabled", lambda: True)
+    monkeypatch.setattr(server.study_request, "email", lambda: "user@example.org")
+    monkeypatch.setattr(server, "_public_only_note", lambda: None)
+    monkeypatch.setattr(server, "run_select_query", run)
+    monkeypatch.setattr(server, "_list_available_study_guides", lambda: [])
+
+    *studies, note = server.list_studies.fn.__wrapped__(limit=2)
+    assert "LIMIT 3" in queries[0]
+    assert [s["cancer_study_identifier"] for s in studies] == ["s0", "s1"]
+    assert "incomplete" in note["note"]
+
+
 def test_guide_listing_and_query_tool_route_to_the_right_guides():
     guides = {g["uri"]: g["description"] for g in server.list_guides.fn.__wrapped__()}
     assert "OHSU" in guides["cbioportal://study-resolution-guide"]

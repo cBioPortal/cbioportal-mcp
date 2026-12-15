@@ -1727,6 +1727,13 @@ NO_STUDY_MATCH_NOTE = (
 )
 
 
+MORE_STUDIES_NOTE = (
+    "List is incomplete: only the {limit} largest or best-matching studies are shown and more match. "
+    "Do not present it as complete or count from it. Narrow the search, raise limit (max {max_limit}), or "
+    "query the cancer_study table (cancer_study_identifier, name, sample_count) for the full list."
+)
+
+
 @mcp.tool()
 @run_off_event_loop
 def list_studies(search: str = None, limit: int = 20, verbose: bool = False) -> list[dict]:
@@ -1743,6 +1750,7 @@ def list_studies(search: str = None, limit: int = 20, verbose: bool = False) -> 
         List of studies with identifiers, names, cancer types, sample counts, cBioPortal URLs,
         and guide availability. Descriptions are included only when verbose=true. A search
         with no matches returns a single {"note": ...} pointing to the study-resolution-guide.
+        If more studies match than limit, a final {"note": ...} says the list is incomplete.
     """
     available_guides = set(_list_available_study_guides())
 
@@ -1750,7 +1758,10 @@ def list_studies(search: str = None, limit: int = 20, verbose: bool = False) -> 
     safe_limit = max(1, min(int(limit), MAX_LIST_LIMIT))
 
     try:
-        results = _filter_studies(search, safe_limit, bool(verbose))
+        # One extra row shows whether the limit cut the list.
+        results = _filter_studies(search, safe_limit + 1, bool(verbose))
+        has_more = len(results) > safe_limit
+        results = results[:safe_limit]
         public_note = _public_only_note()
         if search and not results:
             return [{
@@ -1765,6 +1776,8 @@ def list_studies(search: str = None, limit: int = 20, verbose: bool = False) -> 
             if study_id:
                 study['url'] = _study_summary_url(study_id)
 
+        if has_more:
+            results.append({"note": MORE_STUDIES_NOTE.format(limit=safe_limit, max_limit=MAX_LIST_LIMIT)})
         if public_note:
             results.append({"note": public_note})
         return results
