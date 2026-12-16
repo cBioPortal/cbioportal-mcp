@@ -1401,6 +1401,7 @@ def _study_guide_text(study_id: str) -> str:
                     SELECT DISTINCT gene_panel_id, COUNT(DISTINCT sample_unique_id) as sample_count
                     FROM sample_to_gene_panel_derived
                     WHERE cancer_study_identifier = '{study_id}'
+                        AND alteration_type = 'MUTATION_EXTENDED'
                     GROUP BY gene_panel_id
                     ORDER BY sample_count DESC
                     LIMIT 10
@@ -1471,12 +1472,15 @@ def _study_guide_text(study_id: str) -> str:
         # 4. Gene panels used
         panels = panels_future.result()
         if panels:
-            guide_sections.append("## Gene Panels\n")
+            guide_sections.append("## Gene Panels (mutation profile)\n")
             for p in panels:
                 panel_id = p.get('gene_panel_id', 'Unknown')
                 count = p.get('sample_count', 0)
                 if panel_id == 'WES':
-                    guide_sections.append(f"- **{panel_id}** (Whole Exome): {count:,} samples — all genes profiled")
+                    guide_sections.append(
+                        f"- **{panel_id}**: {count:,} samples with no gene panel recorded — every gene counts as "
+                        "profiled. Usually whole-exome, but not proof of it: check the profile and study descriptions"
+                    )
                 else:
                     guide_sections.append(f"- **{panel_id}**: {count:,} samples")
             guide_sections.append("")
