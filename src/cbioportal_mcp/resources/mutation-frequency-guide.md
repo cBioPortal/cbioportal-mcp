@@ -423,7 +423,13 @@ WHERE stgp.alteration_type = 'MUTATION_EXTENDED'
 ```
 
 ### WES (Whole Exome Sequencing) Studies
-For studies using WES (gene_panel_id = 'WES'), ALL genes are profiled in ALL samples. You can use a simpler approach:
+
+**`WES` means "no gene panel recorded", not "exome-sequenced".** cBioPortal treats a sample without a panel as profiled for every gene, and `sample_to_gene_panel_derived` writes that as `gene_panel_id = 'WES'`. For denominators, use it as is. For "which assay was used?", it is not evidence:
+
+- Profiles that are never panel-based (expression, protein, methylation, generic assays) always say `WES`. In `msk_impact_50k_2026`, all targeted-panel sequencing, 54,330 samples are `WES` for `GENERIC_ASSAY` and 0 for `MUTATION_EXTENDED`. Filter to `alteration_type = 'MUTATION_EXTENDED'` before describing the sequencing.
+- Within the mutation profile it can also be whole-genome data (`pancan_pcawg_2020`) or a missing panel assignment. Read `genetic_profile.description` and `cancer_study.description` and report what they say. If `WES` samples have no mutations at all, say they may not have been sequenced.
+
+For studies where the mutation profile is `WES`, ALL genes are profiled in ALL samples. You can use a simpler approach:
 
 ```sql
 -- For WES studies: total profiled = total samples with mutation profiling
