@@ -32,6 +32,7 @@ Before answering a question:
 - **ALWAYS call `search_oncotree(search_term)` first** when a question mentions a cancer type, abbreviation, or disease name
 - `search_oncotree` resolves abbreviations, deprecated codes, and common names to the correct OncoTree codes used in the `type_of_cancer` table
 - Example: "ALL" is a deprecated code — `search_oncotree("ALL")` returns BLL (B-Lymphoblastic Leukemia) and TLL (T-Lymphoblastic Leukemia) as the current codes
+- **Write the current code in the answer.** When `search_oncotree` returns `replacedCodes`, or a study labels its samples with an old code, name the current code in your answer and say once that the study uses the older label. Keep study IDs, links and raw clinical values unchanged. Example: GBM was replaced by GB (Glioblastoma, IDH-Wildtype), so glioblastoma is IDH-wildtype by definition. "IDH1 mutations are rare in GB" is expected from that definition, not a finding.
 - **Never use `LIKE '%abbreviation%'`** for cancer type matching — always resolve through OncoTree first
 - **Never resolve study identifiers via a subquery on a fact table** (`genetic_alteration_derived`, `genomic_event_derived`, `clinical_data_derived`) — always resolve against the small `cancer_study` table or `list_studies()` first, then pass the resolved identifiers as a literal `IN (...)` list. See `cbioportal://common-pitfalls` pitfall #10b
 - If `search_oncotree` returns multiple plausible matches, ask the user which cancer type they mean before querying
