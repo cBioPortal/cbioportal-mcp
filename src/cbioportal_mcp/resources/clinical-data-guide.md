@@ -389,6 +389,44 @@ WHERE cancer_study_identifier = 'your_study_id'
   AND attribute_name = 'SAMPLE_TYPE';
 ```
 
+### Counting Altered Samples by Stage (e.g. "how many are Stage IV?")
+
+Overall stage is patient-level in most studies, so its `sample_unique_id` is empty. Joining it to `genomic_event_derived` on `sample_unique_id` silently drops those studies, and only the few that store stage per sample are left. Go through `sample_derived` to the patient:
+
+```sql
+WITH altered AS (
+    SELECT DISTINCT sample_unique_id
+    FROM genomic_event_derived
+    WHERE cancer_study_identifier = 'msk_chord_2024'
+      AND hugo_gene_symbol = 'NF1'
+      AND variant_type = 'mutation' AND mutation_status != 'UNCALLED'
+),
+stage AS (
+    SELECT patient_unique_id, attribute_value AS stage
+    FROM clinical_data_derived
+    WHERE cancer_study_identifier = 'msk_chord_2024'
+      AND attribute_name = 'STAGE_HIGHEST_RECORDED'
+)
+SELECT st.stage, count() AS samples
+FROM altered a
+JOIN sample_derived sd ON sd.sample_unique_id = a.sample_unique_id
+JOIN stage st ON st.patient_unique_id = sd.patient_unique_id
+GROUP BY st.stage
+```
+
+The attribute and its values differ between studies. Check both with `clinical_attribute_counts` first:
+
+| Attribute | Where | Stage IV looks like |
+|---|---|---|
+| `AJCC_PATHOLOGIC_TUMOR_STAGE` | TCGA PanCancer Atlas and Firehose (patient); `pan_origimed_2020` (sample) | `STAGE IV`, `STAGE IVA`, `IV` |
+| `PATH_STAGE`, `CLINICAL_STAGE` | TCGA GDC | `Stage IV` |
+| `STAGE_HIGHEST_RECORDED` | MSK-CHORD and other recent MSK cohorts | `Stage 4` |
+| `STAGE`, `STAGE_AT_DIAGNOSIS` | various | `4`, `IV`, `Metastatic` |
+
+- A join that returns one study out of many is a join problem, not an answer. Compare the number of studies returned with the number that have the attribute.
+- `msk_impact_50k_2026` has no stage. It does have `SAMPLE_TYPE = 'Metastasis'`, which says where the specimen came from, not the patient's stage. Report it separately and label it.
+- Give counts per study, with how many altered samples have a known stage. Don't add up cohorts that share patients.
+
 ## Treatment and Clinical Events Data
 
 Treatment data is stored separately from clinical attributes, in the clinical events tables. For per-agent or per-regimen patient counts in one study, use `treatment_counts_in_study` / `treatment_regimens_in_study` (see Study-View Chart Counts above). Details: `cbioportal://treatment-guide`.
