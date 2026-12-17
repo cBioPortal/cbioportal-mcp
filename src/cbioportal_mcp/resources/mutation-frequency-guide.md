@@ -257,7 +257,7 @@ SELECT * FROM gene_cna_distribution_in_study(study = 'gbm_tcga_pan_can_atlas_201
 -- Gained 20, Diploid 119, Heterozygously deleted 114, Homozygously deleted 322 (575 profiled), NA 17
 ```
 
-Columns: `profile_type` (the discrete CNA profile, `gistic` or `cna`), `cna_value` (`2`..`-2`, `NA`), `cna_label`, `samples`, `profiled_samples` (samples with a value), `pct_of_profiled` (NULL on the `NA` row = study samples without a value).
+Columns: `profile_type` (the discrete CNA profile, `gistic` or `cna`), `cna_value` (`2`..`-2`, `NA`), `cna_label`, `samples`, `profiled_samples` (samples with a value; for targeted-panel studies this includes samples whose panel lacks the gene, see [CNA denominators](#cna-denominators-in-targeted-panel-studies)), `pct_of_profiled` (NULL on the `NA` row = study samples without a value).
 
 **`top_sv_genes_in_study(study, top_n)`** — the Structural Variant Genes table. Each fusion counts for both partner genes.
 
@@ -603,6 +603,49 @@ WHERE cancer_study_identifier = 'gbm_tcga_pan_can_atlas_2018' AND hugo_gene_symb
 GROUP BY alteration_value;
 -- -2: 322, -1: 114, 0: 119, 1: 20  (575 profiled)
 ```
+
+### CNA Denominators in Targeted-Panel Studies
+
+**Never count rows of `genetic_alteration_derived` as "profiled samples" in a panel study.** Most panel studies store a `0` for genes that are not on the sample's panel, so every sample seems to be profiled. A few do the opposite and store only the altered samples. In both cases the panel decides who was profiled, not the presence of a value.
+
+MTAP is the typical trap: it is on IMPACT505 but not on IMPACT341, 410 or 468.
+
+| NSCLC samples in `msk_impact_50k_2026` | Denominator | MTAP deep deletion |
+|---|---|---|
+| samples with a value (wrong) | 7,867 | 110 (1.4%) |
+| samples on a panel with MTAP (right) | 1,081 | 110 (10.2%) |
+
+In `nsclc_msk_2026` only the 8 deleted samples have a row, which looks like 8 of 8; 46 samples are on IMPACT505.
+
+```sql
+WITH cohort AS (
+    SELECT DISTINCT sample_unique_id
+    FROM clinical_data_derived
+    WHERE cancer_study_identifier = 'msk_impact_50k_2026'
+      AND attribute_name = 'CANCER_TYPE' AND attribute_value = 'Non-Small Cell Lung Cancer'
+),
+profiled AS (
+    SELECT DISTINCT p.sample_unique_id AS sample_unique_id
+    FROM sample_to_gene_panel_derived p
+    JOIN genetic_profile gp ON gp.stable_id = p.genetic_profile_id
+    WHERE p.cancer_study_identifier = 'msk_impact_50k_2026'
+      AND p.alteration_type = 'COPY_NUMBER_ALTERATION' AND gp.datatype = 'DISCRETE'
+      AND (p.gene_panel_id = 'WES'
+           OR p.gene_panel_id IN (SELECT gene_panel_id FROM gene_panel_to_gene_derived WHERE gene = 'MTAP'))
+),
+deleted AS (
+    SELECT DISTINCT sample_unique_id
+    FROM genomic_event_derived
+    WHERE cancer_study_identifier = 'msk_impact_50k_2026' AND hugo_gene_symbol = 'MTAP'
+      AND variant_type = 'cna' AND cna_alteration = -2 AND off_panel = 0
+)
+SELECT countIf(sample_unique_id IN profiled) AS profiled_samples,
+       countIf(sample_unique_id IN deleted) AS deleted_samples
+FROM cohort
+-- 1081 profiled, 110 deleted
+```
+
+If a frequency in a panel study is far below the one in TCGA, check the panel first. When some panels lack the gene, say how many samples were profiled for it.
 
 ## Key Column Names in genomic_event_derived
 
