@@ -142,6 +142,10 @@ GROUP BY tx.agent
 ORDER BY treated_patients DESC;
 ```
 
+## Platinum Response in Ovarian Cancer
+
+`ov_tcga_pub` has the patient attributes `PLATINUM_STATUS` (Sensitive 197, Resistant 90) and `PRIMARY_THERAPY_OUTCOME_SUCCESS`, with copy number and expression for the same patients. The other TCGA ovarian studies (`ov_tcga_pan_can_atlas_2018`, `ov_tcga`, `hgsoc_tcga_gdc`) have no platinum status, so don't conclude from them that cBioPortal has no response data for ovarian cancer. Query in `cbioportal://study-guide/ov_tcga_pan_can_atlas_2018`.
+
 ## Study-Specific Treatment Data
 
 Treatment data availability and structure varies significantly by study. Check the study-specific guide for:
