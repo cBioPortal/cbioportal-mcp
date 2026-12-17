@@ -20,9 +20,10 @@
 -- Built at clone time from clinical_event / clinical_event_data, which the
 -- clone does not leave readable: the *_derived event tables drop the event
 -- id that pairs an agent with its type and subtype. Columns: the study,
--- the patient, the event id and start date, the AGENT value, and the
--- type / subtype recorded on the same event (studies use different keys:
--- TREATMENT_TYPE or Treatment_TYPE, SUBTYPE or TREATMENT_SUBTYPE).
+-- the patient, the event id and start date, the agent, and the type /
+-- subtype recorded on the same event. Studies use different keys: AGENT or
+-- THERAPEUTIC_AGENT (the *_tcga_gdc studies and pancan_hcmi_2025),
+-- TREATMENT_TYPE or Treatment_TYPE, SUBTYPE or TREATMENT_SUBTYPE.
 -- ============================================================================
 
 DROP TABLE IF EXISTS treatment_event_agents;
@@ -36,7 +37,9 @@ SELECT
     concat(assumeNotNull(cs.cancer_study_identifier), '_', assumeNotNull(p.stable_id)) AS patient_unique_id,
     ce.clinical_event_id AS clinical_event_id,
     any(ce.start_date) AS start_date,
-    maxIf(ced.value, ced.key = 'AGENT') AS agent,
+    if(maxIf(ced.value, ced.key = 'AGENT') != '',
+       maxIf(ced.value, ced.key = 'AGENT'),
+       maxIf(ced.value, ced.key = 'THERAPEUTIC_AGENT')) AS agent,
     maxIf(ced.value, ced.key IN ('TREATMENT_TYPE', 'Treatment_TYPE')) AS treatment_type,
     maxIf(ced.value, ced.key IN ('SUBTYPE', 'TREATMENT_SUBTYPE')) AS treatment_subtype
 FROM clinical_event ce
@@ -52,7 +55,9 @@ HAVING agent != '';
 -- ============================================================================
 -- Distinct patients per treatment AGENT, from Treatment events
 -- (event_type matched case-insensitively). Matches the portal's
--- getPatientTreatments count for every agent.
+-- getPatientTreatments count for every agent stored under the AGENT key. The
+-- portal does not read THERAPEUTIC_AGENT, so its study view has no Treatment
+-- chart for the *_tcga_gdc studies while this view returns their agents.
 --
 -- Each agent row also lists the treatment types / subtypes recorded on its
 -- events. Studies use different keys: TREATMENT_TYPE or Treatment_TYPE for

@@ -16,13 +16,15 @@ SELECT * FROM treatment_counts_in_study(study='msk_chord_2024') ORDER BY patient
 SELECT * FROM treatment_regimens_in_study(study='msk_chord_2024') ORDER BY patients DESC LIMIT 20;
 ```
 
+The portal's own Treatment chart reads only the `AGENT` key, so the study view shows no treatments for the `*_tcga_gdc` studies even though these views do.
+
 Write event queries (below) only for subgroups, timelines or keys the views do not expose.
 
 ## Key Tables
 
 | Table | Description |
 |-------|-------------|
-| `treatment_event_agents` | One row per Treatment event that has an AGENT: `cancer_study_identifier`, `patient_unique_id`, `clinical_event_id`, `start_date`, `agent`, `treatment_type`, `treatment_subtype`. Type and subtype come from the same event as the agent (TREATMENT_TYPE / Treatment_TYPE and SUBTYPE / TREATMENT_SUBTYPE keys are already merged). Event type matching is already case-insensitive. |
+| `treatment_event_agents` | One row per Treatment event that has an agent (key `AGENT`, or `THERAPEUTIC_AGENT` in the `*_tcga_gdc` studies and `pancan_hcmi_2025`): `cancer_study_identifier`, `patient_unique_id`, `clinical_event_id`, `start_date`, `agent`, `treatment_type`, `treatment_subtype`. Type and subtype come from the same event as the agent (TREATMENT_TYPE / Treatment_TYPE and SUBTYPE / TREATMENT_SUBTYPE keys are already merged). Event type matching is already case-insensitive. |
 | `clinical_event_derived` | All events: `cancer_study_identifier`, `patient_stable_id`, `event_type`, `start_date`, `stop_date` |
 | `clinical_event_data_derived` | Every key/value pair of every event: `cancer_study_identifier`, `patient_unique_id`, `event_type`, `key`, `value`, `start_date`, `stop_date`. It has no event id, so it cannot pair an agent with its subtype; use `treatment_event_agents` for that. |
 
