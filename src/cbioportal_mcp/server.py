@@ -50,6 +50,7 @@ from cbioportal_mcp import (  # noqa: E402
 from cbioportal_mcp.auth import _build_auth_provider  # noqa: E402
 from cbioportal_mcp.authentication.permissions import ensure_db_permissions  # noqa: E402
 from cbioportal_mcp.env import (  # noqa: E402 (after LLMObs.enable)
+    PUBLIC_CBIOPORTAL_URL,
     TransportType,
     get_mcp_config,
     validate_startup,
@@ -204,13 +205,18 @@ def _load_resource(filename: str) -> str:
         resources_path = _get_resources_path()
         resource_file = resources_path / filename
         # Use read_text() which works for both Traversable and Path
-        return resource_file.read_text(encoding="utf-8")
+        text = resource_file.read_text(encoding="utf-8")
     except FileNotFoundError:
         logger.error(f"Resource file not found: {filename}")
         return f"Error: Resource file not found: {filename}"
     except Exception as e:
         logger.error(f"Error loading resource {filename}: {e}")
         return f"Error: Could not load resource: {filename}"
+    # Guides write study links for the public portal; point them at this deployment.
+    return text.replace(
+        f"{PUBLIC_CBIOPORTAL_URL}/study/summary",
+        f"{get_mcp_config().cbioportal_url}/study/summary",
+    )
 
 def _load_study_guide(study_id: str) -> str | None:
     """Load a study guide from the study-guides directory if it exists.
@@ -444,7 +450,7 @@ mcp = ConfiguredFastMCP(
     name="cBioPortal MCP Server",
     instructions=_load_resource("system-prompt.md"),
     auth=_build_auth_provider(),
-    website_url="https://www.cbioportal.org",
+    website_url=get_mcp_config().cbioportal_url,
     icons=[
         mt.Icon(src="https://avatars.githubusercontent.com/u/9876251?s=48&v=4", mimeType="image/png")
     ],
@@ -1545,11 +1551,10 @@ WHERE cancer_study_identifier = '{study_id}'
 
 # Maximum allowed limit for list queries to prevent expensive unbounded queries
 MAX_LIST_LIMIT = 100
-CBIOPORTAL_STUDY_SUMMARY_URL_TEMPLATE = "https://www.cbioportal.org/study/summary?id={study_id}"
 
 
 def _study_summary_url(study_id: str) -> str:
-    return CBIOPORTAL_STUDY_SUMMARY_URL_TEMPLATE.format(study_id=study_id)
+    return f"{get_mcp_config().cbioportal_url}/study/summary?id={study_id}"
 
 
 def _public_only_note() -> str | None:

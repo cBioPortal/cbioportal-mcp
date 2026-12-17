@@ -39,3 +39,17 @@ def test_prompt_and_faq_reference_study_summary_links():
     assert "When an answer lists studies" in prompt
     assert "https://www.cbioportal.org/study/summary?id=<study_id>" in prompt
     assert "https://www.cbioportal.org/study/summary?id={study_id}" in faq
+
+
+def test_study_links_follow_cbioportal_url(monkeypatch):
+    monkeypatch.setenv("CBIOPORTAL_URL", "https://portal.example.org/")
+
+    assert (
+        server._study_summary_url("brca_test_2026")
+        == "https://portal.example.org/study/summary?id=brca_test_2026"
+    )
+    prompt = server._load_resource("system-prompt.md")
+    faq = server._faq_guide_text()
+    assert "https://portal.example.org/study/summary?id=<study_id>" in prompt
+    assert "https://portal.example.org/study/summary?id={study_id}" in faq
+    assert "https://www.cbioportal.org/study/summary" not in prompt + faq

@@ -40,6 +40,7 @@ export CLICKHOUSE_USER=your-username
 export CLICKHOUSE_PASSWORD=your-password
 export CLICKHOUSE_DATABASE=your-cbioportal-database  # see "Preparing the database" below
 export CLICKHOUSE_SECURE=true  # or false for insecure connections
+export CBIOPORTAL_URL=https://www.cbioportal.org  # portal that study links point to; this is the default
 # Access control: all four required, "off" for a public portal (see below).
 export CBIOPORTAL_MCP_STUDY_FILTERING=off
 export CBIOPORTAL_MCP_AUTH_ENFORCEMENT=off
