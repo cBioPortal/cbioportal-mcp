@@ -138,3 +138,28 @@ ORDER BY p90_log2_rsem DESC;
 ```
 
 Point to cBioPortal Plots for the full distribution. Outside TCGA PanCancer Atlas, raw values from different studies are not comparable either; say so rather than pooling them.
+
+## Normal tissue expression and tumor vs normal
+
+Don't answer "cBioPortal has only tumor samples". There is no body-wide normal tissue atlas, and the TCGA studies don't include expression values of their normal samples, but two kinds of data help:
+
+**1. Tumor expression relative to adjacent normal tissue.** 16 TCGA PanCancer Atlas studies have the profile type `rna_seq_v2_mrna_median_all_sample_ref_normal_Zscores`: each tumor's z-score against the adjacent normal samples of the same cohort. Positive means higher than the normal tissue of that organ, negative means lower.
+
+```sql
+SELECT cancer_study_identifier,
+       count() AS tumors,
+       round(median(toFloat64OrNull(alteration_value)), 2) AS median_z_vs_normal
+FROM genetic_alteration_derived
+WHERE hugo_gene_symbol = 'NECTIN4'
+  AND profile_type = 'rna_seq_v2_mrna_median_all_sample_ref_normal_Zscores'
+  AND toFloat64OrNull(alteration_value) IS NOT NULL
+GROUP BY cancer_study_identifier
+ORDER BY median_z_vs_normal DESC
+-- LUSC 5.79, CHOL 5.39, THCA 4.32, LUAD 3.57 ... KIRC -3.97, KIRP -6.24, KICH -7.58
+```
+
+Available for BLCA, BRCA, CHOL, COADREAD, ESCA, HNSC, KICH, KIRC, KIRP, LIHC, LUAD, LUSC, PRAD, STAD, THCA and UCEC. Not for blood cancers, brain, ovary, pancreas or melanoma. The z-score says how far a tumor is from normal, not how much the normal tissue expresses the gene, and its scale depends on how much the normal samples vary, so don't rank organs by it.
+
+**2. Studies of normal samples.** `normal_skin_keratinocytes_2024` (110 samples with expression), `normal_skin_melanocytes_2024` (298) and `normal_skin_fibroblast_2024` (23) hold RNA-seq of normal skin cells. `crc_hta8_htan_2024` has 21 samples with `SAMPLE_TYPE = 'Normal'`. Find others with `SAMPLE_TYPE` or `SAMPLE_CLASS` = `Normal`.
+
+For absolute expression across normal organs (e.g. target safety), say that cBioPortal can't answer it and point to GTEx or the Human Protein Atlas, after giving what is above. Don't compare raw values between a tumor study and a separate normal study.
