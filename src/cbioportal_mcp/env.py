@@ -36,6 +36,9 @@ def required_list(name: str) -> list[str]:
     return items
 
 
+PUBLIC_CBIOPORTAL_URL = "https://www.cbioportal.org"
+
+
 class TransportType(str, Enum):
     """Supported MCP server transport types."""
 
@@ -159,6 +162,16 @@ class McpConfig:
         """
 
         return str(os.getenv("CLICKHOUSE_DATABASE", "cgds_public_2025_06_24"))
+
+    @property
+    def cbioportal_url(self) -> str:
+        """Get the base URL of the cBioPortal instance the database comes from
+
+        Study links point here. Default: "https://www.cbioportal.org"
+        """
+
+        value = os.getenv("CBIOPORTAL_URL", "").strip().rstrip("/")
+        return value or PUBLIC_CBIOPORTAL_URL
 
     @property
     def google_client_id(self) -> Optional[str]:
