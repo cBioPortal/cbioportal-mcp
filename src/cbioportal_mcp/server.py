@@ -1798,10 +1798,58 @@ def list_study_guides() -> list[str]:
     return guides
 
 
+_ONCOTREE_CODE_LOOKUP_LIMIT = 500
+_HEMATOLOGIC_TISSUES = {"Myeloid", "Lymphoid"}
+
+
+def _lookup_oncotree_codes(
+    codes: list[str], entries: list[dict], entries_by_code: dict[str, dict]
+) -> list[dict]:
+    """Exact lookup of OncoTree codes, in input order, with deprecated codes mapped."""
+    if len(codes) > _ONCOTREE_CODE_LOOKUP_LIMIT:
+        return [{"error": f"at most {_ONCOTREE_CODE_LOOKUP_LIMIT} codes per call"}]
+
+    by_upper = {code.upper(): entry for code, entry in entries_by_code.items()}
+    replaced_by: dict[str, list[str]] = {}
+    for entry in entries:
+        for old in entry.get("revocations", []) + entry.get("precursors", []):
+            replaced_by.setdefault(old.upper(), []).append(entry["code"])
+
+    results: list[dict] = []
+    seen: set[str] = set()
+    for raw in codes:
+        code = str(raw).strip()
+        key = code.upper()
+        if not code or key in seen:
+            continue
+        seen.add(key)
+        entry = by_upper.get(key)
+        if entry is None:
+            if key in replaced_by:
+                results.append({"code": code, "found": False, "replacedBy": replaced_by[key]})
+            else:
+                results.append({"code": code, "found": False})
+            continue
+        tissue = entry.get("tissue", "")
+        result = {
+            "code": entry["code"],
+            "found": True,
+            "name": entry.get("name", ""),
+            "mainType": entry.get("mainType", ""),
+            "tissue": tissue,
+            "hematologic": tissue in _HEMATOLOGIC_TISSUES,
+        }
+        path = _build_hierarchy_path(entry["code"], entries_by_code)
+        if path:
+            result["hierarchy"] = path
+        results.append(result)
+    return results
+
+
 @mcp.tool()
 @run_off_event_loop
-def search_oncotree(search_term: str) -> list[dict]:
-    """Search OncoTree cancer types by code, name, or tissue.
+def search_oncotree(search_term: str = "", codes: list[str] | None = None) -> list[dict]:
+    """Search OncoTree cancer types by code, name, or tissue, or look up a list of codes.
 
     Use this BEFORE querying cancer type data to resolve abbreviations and
     find the correct OncoTree codes used in the type_of_cancer table.
@@ -1809,19 +1857,31 @@ def search_oncotree(search_term: str) -> list[dict]:
     Handles deprecated codes (e.g. "ALL" → BLL + TLL via revocations).
     Returns up to 25 results ranked by relevance.
 
+    To label query results that are keyed by ONCOTREE_CODE, pass all the codes
+    at once in `codes` (up to 500). Each code comes back with its full name,
+    mainType, tissue and `hematologic` (true when tissue is Myeloid or
+    Lymphoid). Never expand OncoTree codes from memory: similar-looking codes
+    mean unrelated diseases (PCM is Plasma Cell Myeloma, PHC is
+    Pheochromocytoma, PAST is Pilocytic Astrocytoma). Split hematologic vs
+    solid tumors by `hematologic`, not by the name.
+
     Args:
         search_term: Cancer type code, name, or abbreviation to search for
+        codes: Exact OncoTree codes to look up in one call (e.g. ["PCM", "LUAD"])
     """
     entries = _load_oncotree_data()
     if not entries:
         return [{"error": "OncoTree data not available"}]
 
+    entries_by_code = {e["code"]: e for e in entries if "code" in e}
+
+    if codes:
+        return _lookup_oncotree_codes(codes, entries, entries_by_code)
+
     term_lower = search_term.strip().lower()
     if not term_lower:
-        return [{"error": "search_term cannot be empty"}]
+        return [{"error": "search_term or codes is required"}]
     term_tokens = re.findall(r"[a-z0-9]+", term_lower)
-
-    entries_by_code = {e["code"]: e for e in entries if "code" in e}
 
     scored: list[tuple[int, dict]] = []
     for entry in entries:
