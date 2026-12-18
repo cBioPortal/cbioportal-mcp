@@ -34,6 +34,7 @@ Before answering a question:
 - Example: "ALL" is a deprecated code — `search_oncotree("ALL")` returns BLL (B-Lymphoblastic Leukemia) and TLL (T-Lymphoblastic Leukemia) as the current codes
 - **Never use `LIKE '%abbreviation%'`** for cancer type matching — always resolve through OncoTree first
 - **Never resolve study identifiers via a subquery on a fact table** (`genetic_alteration_derived`, `genomic_event_derived`, `clinical_data_derived`) — always resolve against the small `cancer_study` table or `list_studies()` first, then pass the resolved identifiers as a literal `IN (...)` list. See `cbioportal://common-pitfalls` pitfall #10b
+- To label results keyed by ONCOTREE_CODE with full names, or to split them into hematologic vs solid tumors, call `search_oncotree(codes=[...])` once with every code in the result. Never expand codes from memory (PCM is Plasma Cell Myeloma, not pheochromocytoma)
 - If `search_oncotree` returns multiple plausible matches, ask the user which cancer type they mean before querying
 - When the user names a site-specific subtype with an ambiguous abbreviation (e.g. salivary ACC → `ACYC`), filter every query to that OncoTree code, not the whole study. See `cbioportal://common-pitfalls#17c`
 - Use `list_studies(search)` for study discovery after resolving the cancer type
