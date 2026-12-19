@@ -1726,6 +1726,28 @@ NO_STUDY_MATCH_NOTE = (
     "instance."
 )
 
+# Collections that live on their own cBioPortal instance. A search for one can still match an
+# unrelated study here (e.g. "GENIE" matches a DFCI sarcoma study with "genie" in its id).
+EXTERNAL_INSTANCE_TERMS = {
+    "genie": "AACR GENIE is on https://genie.cbioportal.org/",
+    "pbta": "PBTA is on https://pedcbioportal.kidsfirstdrc.org/",
+    "kids first": "Kids First studies are on https://pedcbioportal.kidsfirstdrc.org/",
+    "pedcbioportal": "pedcbioportal is at https://pedcbioportal.kidsfirstdrc.org/",
+}
+
+EXTERNAL_INSTANCE_NOTE = (
+    "{where}. Studies matched here are not that collection unless their name says so. Read "
+    "cbioportal://study-resolution-guide and point the user to that instance."
+)
+
+
+def _external_instance_note(search: str | None) -> str | None:
+    needle = (search or "").lower()
+    for term, where in EXTERNAL_INSTANCE_TERMS.items():
+        if re.search(rf"\b{re.escape(term)}\b", needle):
+            return EXTERNAL_INSTANCE_NOTE.format(where=where)
+    return None
+
 
 @mcp.tool()
 @run_off_event_loop
@@ -1752,9 +1774,11 @@ def list_studies(search: str = None, limit: int = 20, verbose: bool = False) -> 
     try:
         results = _filter_studies(search, safe_limit, bool(verbose))
         public_note = _public_only_note()
+        external_note = _external_instance_note(search)
         if search and not results:
             return [{
                 "note": NO_STUDY_MATCH_NOTE.format(search=search),
+                **({"external_instance_note": external_note} if external_note else {}),
                 **({"study_scope_note": public_note} if public_note else {}),
             }]
 
@@ -1765,6 +1789,8 @@ def list_studies(search: str = None, limit: int = 20, verbose: bool = False) -> 
             if study_id:
                 study['url'] = _study_summary_url(study_id)
 
+        if external_note:
+            results.append({"note": external_note})
         if public_note:
             results.append({"note": public_note})
         return results

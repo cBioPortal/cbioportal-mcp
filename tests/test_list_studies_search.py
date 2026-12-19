@@ -44,6 +44,28 @@ def test_no_match_points_to_study_resolution_guide(monkeypatch):
     assert all("note" not in s for s in server.list_studies.fn.__wrapped__())
 
 
+def test_external_collection_search_points_to_other_instance(monkeypatch):
+    server._clear_studies_cache()
+    rows = _rows() + (tuple({
+        "cancer_study_identifier": "sarcoma_dfci_genie_2026",
+        "name": "Comparison of Cutaneous Sarcomas (DFCI, 2026)",
+        "type_of_cancer_id": "mixed", "description": "", "sample_count": 48,
+    }.items()),)
+    monkeypatch.setattr(server, "_all_studies_query", lambda: rows)
+    monkeypatch.setattr(server, "_list_available_study_guides", lambda: [])
+    list_studies = server.list_studies.fn.__wrapped__
+
+    study, note = list_studies(search="GENIE")
+    assert study["cancer_study_identifier"] == "sarcoma_dfci_genie_2026"
+    assert "genie.cbioportal.org" in note["note"]
+
+    (miss,) = list_studies(search="PBTA")
+    assert "pedcbioportal" in miss["external_instance_note"]
+
+    assert all("note" not in s for s in list_studies(search="osteosarcoma"))
+    assert server._external_instance_note("eugenie") is None
+
+
 def test_guide_listing_and_query_tool_route_to_the_right_guides():
     guides = {g["uri"]: g["description"] for g in server.list_guides.fn.__wrapped__()}
     assert "OHSU" in guides["cbioportal://study-resolution-guide"]
